@@ -349,6 +349,25 @@ def test_a_stair_that_does_not_reach_the_evacuation_level_is_no_exit():
     assert route['distance'] is None
 
 
+@pytest.mark.parametrize('upper_col,leads_down', [(30, True), (190, False)])
+def test_flights_drawn_per_storey_are_one_stairwell_when_they_meet_on_a_landing(upper_col, leads_down):
+    """A model that draws the flight 0-1 and the flight 1-2 apart (the second starting further along the landing):
+    the upper flight leads to the evacuation level when it is a short walk from the lower one on floor 1, not when it
+    is at the far end of the building (STAIR_CHAIN_DISTANCE, 15 m)."""
+    rows, cols = 30, 200
+    grids = [[['floor'] * cols for _ in range(rows)] for _ in range(3)]
+    for r in range(5, 25):
+        grids[0][r][6] = grids[1][r][6] = 'stair'                 # flight from floor 0 to floor 1
+        grids[1][r][upper_col] = grids[2][r][upper_col] = 'stair'  # flight from floor 1 to floor 2
+    grids[0][0][0] = 'door'
+    floors = [{'elevation': 3.0 * f, 'height': 3.0} for f in range(3)]
+    pf = Pathfinder(grids, grids, GS, floors, {}, True, False)
+    pf.create_graph()
+    route = pf.calculate_escape_routes([whole_floor(grids, 2)], [(0, 0, 0)])[0]
+    assert (route['exit_kind'] == 'stairwell') is leads_down
+    assert (route['distance'] is not None) is leads_down
+
+
 # ------------------------------------------------------------------ rules
 
 def test_required_exits_follow_lg_2_2_1():
@@ -411,6 +430,17 @@ def test_api_routes_and_report(client):
     packed = client.post('/api/apply-wall-buffer', json={'grids': pack(to_codes([g])), 'packed': True, 'wall_buffer': 4,
                                                          'grid_size': GS, 'floors': [{'elevation': 0.0}], 'bbox': {}})
     assert packed.status_code == 200 and isinstance(packed.get_json()['buffered_grids'][0][0], str)
+
+
+def test_a_stray_storey_just_above_a_floor_does_not_replace_it():
+    """Eindhoven LB: "01L" (3.6 m) holds the floor, "Begane grond 1a113" (4.27 m) a few elements: 01L stays. Storeys
+    holding as much (reference levels with nothing in them) keep the old rule: the lower one goes."""
+    storeys = [{'name': '00L', 'elevation': 0.0, 'elements': 400}, {'name': '01L', 'elevation': 3.6, 'elements': 500},
+               {'name': '1a113', 'elevation': 4.27, 'elements': 3}, {'name': '02L', 'elevation': 7.2, 'elements': 480}]
+    assert [s['name'] for s in IFCProcessor.drop_short_storeys(storeys)] == ['00L', '01L', '02L']
+    refs = [{'name': 'NI', 'elevation': -0.44, 'elements': 0}, {'name': 'Rez', 'elevation': 0.0, 'elements': 0},
+            {'name': 'Premier', 'elevation': 3.1, 'elements': 0}]
+    assert [s['name'] for s in IFCProcessor.drop_short_storeys(refs)] == ['Rez', 'Premier']
 
 
 def test_floor_plan_is_cropped_and_keeps_walls_when_shrunk():

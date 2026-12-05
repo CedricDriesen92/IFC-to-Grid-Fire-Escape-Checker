@@ -42,6 +42,9 @@ SECOND_EXIT_SEARCH_LIMIT = 100.0
 # Above this share of a floor's floor cells reachable from the grid's edge, the outside walls have gaps (glazing or
 # walls missing from the model) and the outside region says little: doors are then tested by a straight line.
 OPEN_ENVELOPE_SHARE = 0.3
+# Stair flights that end on a floor within this walk (metres) of a stair leading to the evacuation level are taken
+# as part of the same stairwell, so they lead there too.
+STAIR_CHAIN_DISTANCE = 15.0
 
 # What the grid cannot show; reported with the results so a pass is not read as full compliance.
 NOT_CHECKED = i18n.not_checked('en')
@@ -342,6 +345,43 @@ class Pathfinder:
         x, y = min(candidates or door_group, key=lambda p: (p[0] - avg_x) ** 2 + (p[1] - avg_y) ** 2)
         return (int(x), int(y), floor_index)
 
+    def _stairs_to_evacuation(self, evacuation: set) -> Dict[int, set]:
+        """The stairs (3D stair groups spanning two floors or more) that lead to an evacuation level, with their floors.
+
+        A stair reaching an evacuation level leads there. So does one whose flights end on a floor within
+        STAIR_CHAIN_DISTANCE walking of a stair that leads there: models that draw each flight of a stairwell
+        separately (one flight per pair of storeys, the next one starting further along the landing) give stair groups
+        that each join only two floors, though together they are one stairwell."""
+        labels, count = self._stair_groups()
+        floors_of = {}
+        for group in range(1, count + 1):
+            floors = set(np.nonzero((labels == group).any(axis=(1, 2)))[0].tolist())
+            if len(floors) >= 2:
+                floors_of[group] = floors
+        leads = {g: fl for g, fl in floors_of.items() if fl & evacuation}
+        rest = {g: fl for g, fl in floors_of.items() if g not in leads}
+        if not rest or not leads:
+            return leads
+        if self.planar is None:
+            self.create_graph()
+        limit = STAIR_CHAIN_DISTANCE / self.grid_size
+        changed = True
+        while changed and rest:
+            changed = False
+            for f in sorted({f for fl in rest.values() for f in fl}):
+                sources = np.argwhere(np.isin(labels[f], [g for g, fl in leads.items() if f in fl]) & self.passable[f])
+                candidates = [g for g, fl in rest.items() if f in fl]
+                if not len(sources) or not candidates:
+                    continue
+                dist = dijkstra(self.planar, directed=True, indices=(f * self.R + sources[:, 0]) * self.C + sources[:, 1],
+                                min_only=True, limit=limit)
+                reached = np.isfinite(dist[f * self.R * self.C:(f + 1) * self.R * self.C].reshape(self.R, self.C))
+                for g in candidates:
+                    if (reached & (labels[f] == g)).any():
+                        leads[g] = rest.pop(g)
+                        changed = True
+        return leads
+
     def exit_groups(self, exits: List[Tuple[int, int, int]], stairs_as_exits: bool = True,
                     doors: Optional[List[Dict[str, Any]]] = None, spaces: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """All exits of LG 4.4.1.2 as groups of cells:
@@ -362,10 +402,7 @@ class Pathfinder:
         evacuation = set(evacuation_levels(self.floors))
         labels, count = self._stair_groups()
         qualifying = np.zeros(self.codes.shape, bool)  # stair cells of stairs that reach an evacuation level
-        for group in range(1, count + 1):
-            floors = set(np.nonzero((labels == group).any(axis=(1, 2)))[0].tolist())
-            if len(floors) < 2 or not floors & evacuation:
-                continue
+        for group, floors in self._stairs_to_evacuation(evacuation).items():
             qualifying |= labels == group
             if stairs_as_exits:
                 for f in sorted(floors - evacuation):

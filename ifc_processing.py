@@ -36,6 +36,8 @@ IGNORED_COVERING_TYPES = {'FLOORING', 'CEILING'}
 TYPE_PRECEDENCE = {'door': 0, 'stair': 1, 'wall': 2, 'floor': 3}
 # Storeys of different files of one building (parts, disciplines) within this height of each other are one floor.
 STOREY_MERGE_TOLERANCE = 0.5
+# Storeys closer together than this (metres) are not two floors: the one holding fewer elements is dropped.
+MIN_FLOOR_HEIGHT = 1.6
 # Largest grid (cells over all floors) a conversion makes; smaller grid sizes on big models need far more memory.
 MAX_GRID_CELLS = 60_000_000
 
@@ -487,12 +489,13 @@ class IFCProcessor:
             storeys = [{'elevation': float(e), 'guid': None, 'name': f"Level {i}"}
                        for i, e in enumerate(np.linspace(bbox['min_z'], bbox['max_z'], num_floors + 1)[:-1])]
 
+        storeys = self.drop_short_storeys(storeys)
         floors = []
         for i, storey in enumerate(storeys):
             next_elevation = storeys[i + 1]['elevation'] if i < len(storeys) - 1 else bbox['max_z']
             height = next_elevation - storey['elevation']
-            if 1.6 < height < 10:
-                floors.append({**storey, 'height': height})
+            if MIN_FLOOR_HEIGHT < height < 10:
+                floors.append({**{k: v for k, v in storey.items() if k != 'elements'}, 'height': height})
 
         if not floors:
             logger.warning("No valid floors found, creating a single floor based on bounding box")
@@ -501,6 +504,34 @@ class IFCProcessor:
         logger.debug(f"Created {len(floors)} floors: {floors}")
         return bbox, floors
 
+    @staticmethod
+    def drop_short_storeys(storeys: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Of two storeys less than MIN_FLOOR_HEIGHT apart (a reference level such as "NI" or a stray level just above
+        a floor), the one holding fewer elements goes; the lower one when they hold as many, closest pair first.
+
+        Dropping the lower one by position alone loses the real floor when the stray level is above it: the floor is
+        then read from the stray level's height, and walls up to 2 m above that (the parts over door openings, say)
+        close passages."""
+        kept = sorted(storeys, key=lambda s: s['elevation'])
+        while True:
+            gaps = [(kept[i + 1]['elevation'] - kept[i]['elevation'], i) for i in range(len(kept) - 1)]
+            short = [(gap, i) for gap, i in gaps if gap <= MIN_FLOOR_HEIGHT]
+            if not short:
+                return kept
+            _, i = min(short)
+            lower, upper = kept[i], kept[i + 1]
+            kept.remove(lower if lower.get('elements', 0) <= upper.get('elements', 0) else upper)
+
+    def storey_contents(self) -> Dict[Tuple[int, str], int]:
+        """How many grid elements (walls, doors, slabs, stairs) and spaces each storey holds, by (file, storey GUID)."""
+        counts: Dict[Tuple[int, str], int] = Counter()
+        elements = [(fi, element) for (fi, _), (element, _) in self.targets.items()] + list(self.space_elements)
+        for fi, element in elements:
+            container = ifcopenshell.util.element.get_container(element)
+            if container is not None and container.is_a('IfcBuildingStorey'):
+                counts[(fi, container.GlobalId)] += 1
+        return counts
+
     def merged_storeys(self) -> List[Dict[str, Any]]:
         """The storeys of all files as one list of floors, lowest first.
 
@@ -508,14 +539,18 @@ class IFCProcessor:
         floor that has no storey of its file yet joins it: the first file's storey gives the floor its height and name,
         and 'guids' keeps each file's storey (for adding routes to any of the files)."""
         files = self.files()
+        contents = self.storey_contents()
         rows = []
         for fi, ifc in enumerate(files):
-            seen = set()
+            seen = {}
             for storey in self.storey_elevations(ifc):
-                if round(storey['elevation'], 4) in seen:
+                held = contents.get((fi, storey['guid']), 0)
+                key = round(storey['elevation'], 4)
+                if key in seen:
+                    seen[key]['elements'] += held  # one storey; it holds what both hold
                     continue
-                seen.add(round(storey['elevation'], 4))
-                rows.append({**storey, 'file': fi})
+                seen[key] = {**storey, 'file': fi, 'elements': held}
+                rows.append(seen[key])
         rows.sort(key=lambda r: (r['elevation'], r['file']))
         clusters = []
         for row in rows:
@@ -536,7 +571,8 @@ class IFCProcessor:
             if relative is None:
                 relative = next((r['relative_elevation'] for r in cluster if r['relative_elevation'] is not None), None)
             storeys.append({'elevation': primary['elevation'], 'relative_elevation': relative,
-                            'guid': primary['guid'], 'name': primary['name'], 'guids': guids})
+                            'guid': primary['guid'], 'name': primary['name'], 'guids': guids,
+                            'elements': sum(r['elements'] for r in cluster)})
         storeys.sort(key=lambda r: r['elevation'])
         return storeys
 
