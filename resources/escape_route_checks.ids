@@ -1,0 +1,351 @@
+<ids xmlns="http://standards.buildingsmart.org/IDS" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://standards.buildingsmart.org/IDS http://standards.buildingsmart.org/IDS/1.0/ids.xsd">
+    <info>
+        <title>Escape route checks, KB 7 July 1994 (basisnormen)</title>
+        <version>1.0</version>
+        <description>Information an IFC model needs for the escape route checks of annexes 2/1, 3/1 and 4/1: doors, walls, spaces and stairs. Fire compartments (2.1, 2.2) are read from IfcZone or IfcSpatialZone groups, or from a space property named 'Compartment'; without either each storey counts as one.</description>
+        <author>escape-route-checker@example.org</author>
+        <date>2026-12-05</date>
+        <purpose>Fire safety design check</purpose>
+    </info>
+    <specifications>
+        <specification name="Doors say whether they lead outside" ifcVersion="IFC2X3 IFC4" description="Exits on the evacuation level are doors to the open air (4.4.1.2).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCDOOR</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCBOOLEAN" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_DoorCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>IsExternal</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Doors say whether they lead outside (DoorStandardCase)" ifcVersion="IFC4" description="Exits on the evacuation level are doors to the open air (4.4.1.2).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCDOORSTANDARDCASE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCBOOLEAN" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_DoorCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>IsExternal</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Doors have a fire rating" ifcVersion="IFC2X3 IFC4" description="Fire resistance of stairwell and corridor doors.">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCDOOR</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCLABEL" cardinality="required" instructions="EN 13501-2 class such as EI1 30 or EI1 60; NPD for doors without one. Stairwell doors need EI1 30 (4.2.2.3), doors to evacuation routes EI1 30 (LG 4.4.1.2, MG/HG 4.4.3).">
+                    <propertySet>
+                        <simpleValue>Pset_DoorCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>FireRating</simpleValue>
+                    </baseName>
+                    <value>
+                        <xs:restriction base="xs:string">
+                            <xs:pattern value="((R|E|RE|REI|EI|EW|REW|RW)[12]? ?[0-9]+.*)|([Rr][Ff] ?[0-9].*)|(NPD)" />
+                        </xs:restriction>
+                    </value>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Doors have a fire rating (DoorStandardCase)" ifcVersion="IFC4" description="Fire resistance of stairwell and corridor doors.">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCDOORSTANDARDCASE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCLABEL" cardinality="required" instructions="EN 13501-2 class such as EI1 30 or EI1 60; NPD for doors without one. Stairwell doors need EI1 30 (4.2.2.3), doors to evacuation routes EI1 30 (LG 4.4.1.2, MG/HG 4.4.3).">
+                    <propertySet>
+                        <simpleValue>Pset_DoorCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>FireRating</simpleValue>
+                    </baseName>
+                    <value>
+                        <xs:restriction base="xs:string">
+                            <xs:pattern value="((R|E|RE|REI|EI|EW|REW|RW)[12]? ?[0-9]+.*)|([Rr][Ff] ?[0-9].*)|(NPD)" />
+                        </xs:restriction>
+                    </value>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Doors say whether they close by themselves" ifcVersion="IFC2X3 IFC4" description="MG and HG stairwell doors are self-closing (4.2.2.3).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCDOOR</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCBOOLEAN" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_DoorCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>SelfClosing</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Doors say whether they close by themselves (DoorStandardCase)" ifcVersion="IFC4" description="MG and HG stairwell doors are self-closing (4.2.2.3).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCDOORSTANDARDCASE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCBOOLEAN" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_DoorCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>SelfClosing</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Walls have a fire rating" ifcVersion="IFC2X3 IFC4" description="Fire resistance of the walls around stairwells and evacuation routes.">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCWALL</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCLABEL" cardinality="required" instructions="EN 13501-2 class such as EI 60 or REI 120; NPD for walls without one. Stairwells EI 60 (LG, MG) or EI 120 (HG), evacuation routes EI 30.">
+                    <propertySet>
+                        <simpleValue>Pset_WallCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>FireRating</simpleValue>
+                    </baseName>
+                    <value>
+                        <xs:restriction base="xs:string">
+                            <xs:pattern value="((R|E|RE|REI|EI|EW|REW|RW)[12]? ?[0-9]+.*)|([Rr][Ff] ?[0-9].*)|(NPD)" />
+                        </xs:restriction>
+                    </value>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Walls have a fire rating (WallStandardCase)" ifcVersion="IFC2X3 IFC4" description="Fire resistance of the walls around stairwells and evacuation routes.">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCWALLSTANDARDCASE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCLABEL" cardinality="required" instructions="EN 13501-2 class such as EI 60 or REI 120; NPD for walls without one. Stairwells EI 60 (LG, MG) or EI 120 (HG), evacuation routes EI 30.">
+                    <propertySet>
+                        <simpleValue>Pset_WallCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>FireRating</simpleValue>
+                    </baseName>
+                    <value>
+                        <xs:restriction base="xs:string">
+                            <xs:pattern value="((R|E|RE|REI|EI|EW|REW|RW)[12]? ?[0-9]+.*)|([Rr][Ff] ?[0-9].*)|(NPD)" />
+                        </xs:restriction>
+                    </value>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Walls say whether they are external" ifcVersion="IFC2X3 IFC4" description="Outside walls are left out of the enclosure checks.">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCWALL</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCBOOLEAN" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_WallCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>IsExternal</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Walls say whether they are external (WallStandardCase)" ifcVersion="IFC2X3 IFC4" description="Outside walls are left out of the enclosure checks.">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCWALLSTANDARDCASE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCBOOLEAN" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_WallCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>IsExternal</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Spaces have a name" ifcVersion="IFC2X3 IFC4" description="Corridors, halls, stairwells, shafts and parkings are recognised by name (or FireExit).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCSPACE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <attribute cardinality="required">
+                    <name>
+                        <simpleValue>LongName</simpleValue>
+                    </name>
+                </attribute>
+            </requirements>
+        </specification>
+        <specification name="Spaces have an occupancy type" ifcVersion="IFC2X3 IFC4" description="Day or night occupancy sets the distance limits (4.4.1.1).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCSPACE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCLABEL" cardinality="required" instructions="'Night occupancy' for rooms with sleeping occupants (annex 1, 1.16), anything else is day occupancy.">
+                    <propertySet>
+                        <simpleValue>Pset_SpaceOccupancyRequirements</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>OccupancyType</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Spaces have an occupancy number" ifcVersion="IFC2X3 IFC4" description="Occupancy sets the number of exits (2.2.1) and their width (annex 1, 5.6).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCSPACE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCCOUNTMEASURE" cardinality="optional" instructions="Persons; else the compartment's occupancy is set in the app (S/10 or S/3, annex 1, 1.6.2).">
+                    <propertySet>
+                        <simpleValue>Pset_SpaceOccupancyRequirements</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>OccupancyNumber</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Evacuation routes and stairwells are marked" ifcVersion="IFC4" description="FireExit TRUE marks a protected evacuation route or a stairwell (4.4.1.2).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCSPACE</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCBOOLEAN" cardinality="optional">
+                    <propertySet>
+                        <simpleValue>Pset_SpaceFireSafetyRequirements</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>FireExit</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Stair flights have riser and tread" ifcVersion="IFC2X3 IFC4" description="Riser at most 18 cm, tread at least 20 cm, slope at most 75 % (4.2.3.1).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCSTAIRFLIGHT</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <property dataType="IFCPOSITIVELENGTHMEASURE" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_StairFlightCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>RiserHeight</simpleValue>
+                    </baseName>
+                </property>
+                <property dataType="IFCPOSITIVELENGTHMEASURE" cardinality="required">
+                    <propertySet>
+                        <simpleValue>Pset_StairFlightCommon</simpleValue>
+                    </propertySet>
+                    <baseName>
+                        <simpleValue>TreadLength</simpleValue>
+                    </baseName>
+                </property>
+            </requirements>
+        </specification>
+        <specification name="Storeys have an elevation" ifcVersion="IFC2X3 IFC4" description="Floors, the evacuation level and the building height (annex 1, 1.2.1).">
+            <applicability minOccurs="0" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCBUILDINGSTOREY</simpleValue>
+                    </name>
+                </entity>
+            </applicability>
+            <requirements>
+                <attribute cardinality="required">
+                    <name>
+                        <simpleValue>Elevation</simpleValue>
+                    </name>
+                </attribute>
+            </requirements>
+        </specification>
+        <specification name="Safety lighting is modelled" ifcVersion="IFC4" description="Safety lighting (6.5.4).">
+            <applicability minOccurs="1" maxOccurs="unbounded">
+                <entity>
+                    <name>
+                        <simpleValue>IFCLIGHTFIXTURE</simpleValue>
+                    </name>
+                    <predefinedType>
+                        <simpleValue>SECURITYLIGHTING</simpleValue>
+                    </predefinedType>
+                </entity>
+            </applicability>
+            <requirements />
+        </specification>
+    </specifications>
+</ids>

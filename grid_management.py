@@ -231,6 +231,8 @@ class GridManager:
                 "use_source": ifc_space.get('use_source'),
                 "occupancy": ifc_space.get('occupancy'),
                 "fire_exit": ifc_space.get('fire_exit'),
+                "walls": ifc_space.get('walls'),   # indices into meta['walls'] (None: converted before walls were read)
+                "doors": ifc_space.get('doors'),   # door GUIDs
                 # the whole footprint, for a space that is itself an exit (stairwell, evacuation route)
                 **({"cells": footprint} if ifc_space.get('fire_exit') else {}),
             })

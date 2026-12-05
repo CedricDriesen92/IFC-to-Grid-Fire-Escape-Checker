@@ -18,25 +18,15 @@ import logging
 
 from grid_codec import NAMES, EMPTY, FLOOR, WALL, DOOR, STAIR, WALLA, PASSABLE, to_codes
 import i18n
+import kb_rules
 
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
 BLOCKED = ('wall', 'walla', 'empty')
 
-# LG 4.4.1.1, metres
-MAX_TRAVEL_DISTANCES = {
-    'daytime': {
-        'toEvacRoute': 30,
-        'toNearestExit': 45,
-        'toSecondExit': 80
-    },
-    'nighttime': {
-        'toEvacRoute': 20,
-        'toNearestExit': 30,
-        'toSecondExit': 60
-    }
-}
+# 4.4.1.1, metres (the same in annexes 2/1, 3/1 and 4/1)
+MAX_TRAVEL_DISTANCES = kb_rules.COMMON['distances']
 # Second exits further than this (metres) are reported as "more than" it instead of measured.
 SECOND_EXIT_SEARCH_LIMIT = 100.0
 # Above this share of a floor's floor cells reachable from the grid's edge, the outside walls have gaps (glazing or
@@ -57,14 +47,10 @@ SMOOTHING_POOL = 400
 _NAME_ARRAY = np.array(NAMES, dtype=object)
 
 
-def required_exits(occupancy: Optional[float]) -> int:
-    """LG 2.2.1: one exit below 100 persons, two from 100 to 499, 2 + n from 500 on, n being the whole number
-    immediately greater than occupancy / 1000."""
-    if occupancy is None or occupancy < 100:
-        return 1
-    if occupancy < 500:
-        return 2
-    return 2 + int(occupancy // 1000) + 1
+def required_exits(occupancy: Optional[float], height_class: str = 'LG') -> int:
+    """2.2.1: LG one exit below 100 persons, two from 100 to 499, 2 + n from 500 on, n being the whole number
+    immediately greater than occupancy / 1000 (MG and HG: see kb_rules.required_exits)."""
+    return kb_rules.required_exits(occupancy, height_class)
 
 
 class Pathfinder:
@@ -515,6 +501,7 @@ class Pathfinder:
         groups = self.exit_groups(exits, stairs_as_exits, doors, spaces)
         report(0.0, "Distances to the nearest exit")
         field = self.exit_field(groups, with_second, lambda f, m: report(0.05 + 0.25 * f, m))
+        self.last_groups, self.last_field = groups, field  # for the checks that follow (compliance.py)
         routes = []
         for i, space in enumerate(spaces):
             if i % 5 == 0:
@@ -798,17 +785,23 @@ def detect_exits_with_note(grids, grid_size: float, floors: List[Dict[str, float
 
 
 def check_escape_route_rules(route, grid_size, require_second_exit: bool = False, occupancy: Optional[float] = None,
-                             use: Optional[str] = None, lang: str = 'en', needed: Optional[int] = None):
-    """LG 2.2.1 (number of exits) and LG 4.4.1.1 (distance to the nearest and to a second exit).
+                             use: Optional[str] = None, lang: str = 'en', needed: Optional[int] = None,
+                             height_class: str = 'LG'):
+    """2.2.1 (number of exits) and 4.4.1.1 (distance to the nearest and to a second exit) of the annex of the
+    height class (LG by default; the distances are the same in the three annexes, the exit counts are not).
 
     use: 'day' or 'night' checks that use's limits only; unknown checks both. needed overrides the number of exits
-    from occupancy (a compartment's). A second exit is checked when two or more exits are needed."""
+    from occupancy (a compartment's). A second exit is checked when two or more exits are needed. A route of a
+    parking (route['parking']) is not checked: 4.4.1 does not apply to parkings."""
     violations = {
         'general': [],
         'daytime': [],
         'nighttime': []
     }
 
+    if route.get('parking'):
+        return violations
+    cls = height_class if height_class in ('LG', 'MG', 'HG') else 'LG'
     if route.get('distance') is None:
         violations['general'].append(i18n.t(lang, 'no_route'))
         diagnosis = route.get('diagnosis') or {}
@@ -817,23 +810,23 @@ def check_escape_route_rules(route, grid_size, require_second_exit: bool = False
         return violations
 
     if needed is None:
-        needed = required_exits(occupancy)
+        needed = kb_rules.required_exits(occupancy, cls)
     needed = max(needed, 2 if require_second_exit else 1)
     reached = route.get('exits_reachable') or 1
     if reached < needed:
-        violations['general'].append(i18n.t(lang, 'needs_exits', needed=needed, reached=reached))
+        violations['general'].append(i18n.t(lang, 'needs_exits', needed=needed, reached=reached, cls=cls))
 
     second = route.get('second_exit_distance')
     beyond = route.get('second_exit_beyond')
     times = {'day': ['daytime'], 'night': ['nighttime']}.get(use, ['daytime', 'nighttime'])
     for time_of_day in times:
-        limits = MAX_TRAVEL_DISTANCES[time_of_day]
+        limits = kb_rules.rules(cls)['distances'][time_of_day]
         if route['distance'] > limits['toNearestExit']:
-            violations[time_of_day].append(i18n.t(lang, 'nearest_exit', distance=route['distance'], limit=limits['toNearestExit']))
+            violations[time_of_day].append(i18n.t(lang, 'nearest_exit', distance=route['distance'], limit=limits['toNearestExit'], cls=cls))
         if needed >= 2 and reached >= 2:
             if second is not None and second > limits['toSecondExit']:
-                violations[time_of_day].append(i18n.t(lang, 'second_exit', distance=second, limit=limits['toSecondExit']))
+                violations[time_of_day].append(i18n.t(lang, 'second_exit', distance=second, limit=limits['toSecondExit'], cls=cls))
             elif second is None and beyond:
-                violations[time_of_day].append(i18n.t(lang, 'second_exit_beyond', beyond=beyond, limit=limits['toSecondExit']))
+                violations[time_of_day].append(i18n.t(lang, 'second_exit_beyond', beyond=beyond, limit=limits['toSecondExit'], cls=cls))
 
     return violations

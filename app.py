@@ -14,6 +14,7 @@ from threading import Timer
 from io import BytesIO
 
 from report import build_pdf
+import exports
 from projects import ProjectStore, Jobs, project_from_grid_file
 import i18n
 
@@ -377,7 +378,7 @@ def generate_pdf_report():
     occupancy = data.get('occupancy')
     occupancy = float(occupancy) if occupancy not in (None, '') else None
     needed = max(required_exits(occupancy), 2 if bool(data.get('require_second_exit', False)) else 1)
-    pdf = build_pdf(data['escape_routes'], data['floors'], filename + '.ifc', data.get('language', 'en'),
+    pdf = build_pdf(data['escape_routes'], data['floors'], filename + '.ifc', i18n.output_language(data.get('language')),
                     occupancy=occupancy, needed=needed)
     return send_file(BytesIO(pdf), as_attachment=True, download_name=f"{filename}_report.pdf", mimetype='application/pdf')
 
@@ -447,6 +448,8 @@ def create_project():
     def work(progress):
         result = process_ifc_file(paths if len(paths) > 1 else paths[0], grid_size, mapping, progress)
         meta = {k: result[k] for k in ('grid_size', 'floors', 'bbox', 'doors', 'ifc_spaces', 'compartments', 'warnings')}
+        # what the building checks read: walls around spaces, stair flights, safety equipment, and the readiness report
+        meta.update({k: result.get(k) for k in ('walls', 'stairs', 'equipment', 'readiness')})
         meta['source_file'] = names[0] if len(names) == 1 else f"{names[0]} + {len(names) - 1} more"
         meta['source_files'] = names
         meta['mapping'] = mapping
@@ -597,15 +600,24 @@ def export_project(pid, kind):
         body = json.dumps(project.export_grid())
         return send_file(BytesIO(body.encode('utf-8')), as_attachment=True, download_name=f"{base}_grid.json",
                          mimetype='application/json')
+    if kind == 'ids':
+        return ids_file()
     results = project.results or project.analyse()
+    if kind == 'bcf':
+        lang = i18n.output_language(request.args.get('lang'))
+        statuses = ('fail', 'check', 'no_data') if request.args.get('all') else ('fail', 'check')
+        body = exports.bcf_zip(project, results, lang, statuses)
+        return send_file(BytesIO(body), as_attachment=True, download_name=f"{base}_issues.bcf",
+                         mimetype='application/octet-stream')
     if kind == 'pdf':
-        lang = request.args.get('lang') or project.settings.get('language', 'en')
+        lang = i18n.output_language(request.args.get('lang'))
         m = project.meta
         plans = {'codes': project.codes, 'grid_size': m['grid_size'], 'bbox': m['bbox'], 'spaces': results['spaces'],
                  'exits': [e['cell'] for e in results['exits']]}
         pdf = build_pdf(project.routes_in(lang), m['floors'], m.get('source_file') or project.name, lang,
-                        compartments=results['compartments'], plans=plans)
-        return send_file(BytesIO(pdf), as_attachment=True, download_name=f"{base}_report_{lang}.pdf", mimetype='application/pdf')
+                        compartments=results['compartments'], plans=plans, building=results.get('building'),
+                        findings=results.get('findings'), readiness=m.get('readiness'))
+        return send_file(BytesIO(pdf), as_attachment=True, download_name=f"{base}_report.pdf", mimetype='application/pdf')
     if kind == 'ifc':
         # a project of several files: ?file=<index> picks the one the routes are added to (default the first)
         m = project.meta
@@ -621,6 +633,13 @@ def export_project(pid, kind):
         add_escape_routes_to_ifc(ifc_paths[index], out, results['routes'], m['grid_size'], m['bbox'], floors)
         return send_file(out, as_attachment=True, download_name=f"{target}_with_routes.ifc")
     return jsonify({'error': f'Unknown export {kind}'}), 400
+
+
+@app.route('/api/ids', methods=['GET'])
+def ids_file():
+    """The information the checks read from a model, as an IDS file to check models against before upload."""
+    return send_file(BytesIO(exports.ids_xml().encode('utf-8')), as_attachment=True,
+                     download_name='escape_route_checks.ids', mimetype='application/xml')
 
 
 @app.route('/static/<path:path>')

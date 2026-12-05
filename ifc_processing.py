@@ -21,6 +21,8 @@ import re
 
 from contextlib import contextmanager
 
+import ifc_fire_data
+
 logging.basicConfig(level=logging.DEBUG)
 logger = logging.getLogger(__name__)
 
@@ -333,6 +335,17 @@ class IFCProcessor:
         self.targets = {}   # (file index, step id) -> (instance, element type)
         self.shapes = {}    # (file index, step id) -> (verts (n, 3), faces (m, 3)) in world metres
         self.skipped = Counter()
+        self.walls = []               # walls that bound a space: guid, name, fire_rating, is_external
+        self.stairs = []              # stair flights: riser, tread, width, rise, floor, cell
+        self.equipment = []           # safety lighting, exit signs, smoke vents, extinguishers found by class or name
+        self.compartment_source = None
+        self.dropped_storeys = []     # storey names left out (less than MIN_FLOOR_HEIGHT apart)
+        self.file_bboxes = []         # per file: [min_x, min_y, max_x, max_y] of its elements (alignment check)
+        self.unit_scales = []
+        self._door_info = {}          # (file index, step id) -> what the IFC says about the door
+        self._wall_ids = {}           # (file index, step id) -> index in self._all_walls
+        self._all_walls = []
+        self.wall_labels = None       # per floor: wall index + 1 per cell (0: none), while converting
 
     def progress(self, fraction: float, message: str) -> None:
         if self._progress:
@@ -344,6 +357,7 @@ class IFCProcessor:
         self.progress(0.0, "Reading the IFC file" if count == 1 else f"Reading {count} IFC files")
         self.ifc_files = [self.load_ifc_file(path) for path in self.file_paths]
         self.ifc_file = self.ifc_files[0]
+        self.unit_scales = [ifc_fire_data.unit_scale(f) for f in self.ifc_files]
         logger.info(f"{count} IFC file(s) loaded")
         self.collect_targets()
         self.progress(0.05, "Triangulating elements")
@@ -356,7 +370,13 @@ class IFCProcessor:
         self.progress(0.92, "Reading spaces and compartments")
         self.extract_ifc_spaces()
         self.extract_compartments()
+        self.link_spaces()
+        self.extract_stairs()
+        self.extract_equipment()
         self.trim_grids()
+        self.place_on_grid(self.stairs)
+        self.place_on_grid(self.equipment)
+        report = ifc_fire_data.readiness(self)
         self.progress(1.0, "Converted")
 
         warnings = {}
@@ -375,6 +395,10 @@ class IFCProcessor:
             'ifc_spaces': self.ifc_spaces,
             'compartments': self.compartments,
             'doors': self.doors,
+            'walls': self.walls,
+            'stairs': self.stairs,
+            'equipment': self.equipment,
+            'readiness': report,
             'warnings': warnings,
         }
 
@@ -489,7 +513,18 @@ class IFCProcessor:
             storeys = [{'elevation': float(e), 'guid': None, 'name': f"Level {i}"}
                        for i, e in enumerate(np.linspace(bbox['min_z'], bbox['max_z'], num_floors + 1)[:-1])]
 
-        storeys = self.drop_short_storeys(storeys)
+        kept = self.drop_short_storeys(storeys)
+        self.dropped_storeys = [s.get('name') or f"{s['elevation']:.2f}" for s in storeys if s not in kept]
+        storeys = kept
+        self.file_bboxes = []
+        for fi in range(len(self.files())):
+            own = [self.shapes[i][0] for i in ids if i[0] == fi]
+            if own:
+                v = np.vstack(own)
+                self.file_bboxes.append([float(v[:, 0].min()), float(v[:, 1].min()),
+                                         float(v[:, 0].max()), float(v[:, 1].max())])
+            else:
+                self.file_bboxes.append(None)
         floors = []
         for i, storey in enumerate(storeys):
             next_elevation = storeys[i + 1]['elevation'] if i < len(storeys) - 1 else bbox['max_z']
@@ -631,9 +666,9 @@ class IFCProcessor:
                 self.progress(0.65 + 0.27 * i / max(len(self.targets), 1), f"Marking elements ({i} of {len(self.targets)})")
             if step_id in self.shapes:
                 verts, faces = self.shapes[step_id]
-                self.process_single_element(element, verts, faces, element_type)
+                self.process_single_element(element, verts, faces, element_type, step_id)
 
-    def process_single_element(self, element, verts: np.ndarray, faces: np.ndarray, element_type: str) -> bool:
+    def process_single_element(self, element, verts: np.ndarray, faces: np.ndarray, element_type: str, key=None) -> bool:
         min_x, min_y, min_z = verts.min(axis=0)
         max_x, max_y, max_z = verts.max(axis=0)
         if element_type == 'floor':
@@ -645,9 +680,12 @@ class IFCProcessor:
             if min_z < floor['elevation'] + 2 and max_z > floor['elevation'] + 0.1:
                 if element_type == 'door':
                     cells = self.mark_door(floor_index, verts)
-                    self.record_door(element, floor_index, cells)
+                    self.record_door(element, floor_index, cells, key)
                 else:
-                    self.mark_triangles(verts, faces, self.grids[floor_index], floor, element_type)
+                    covered = self.mark_triangles(verts, faces, self.grids[floor_index], floor, element_type)
+                    if element_type == 'wall' and covered is not None \
+                            and any(element.is_a(c) for c in ifc_fire_data.WALL_CLASSES):
+                        self.label_wall(element, key, floor_index, covered)
         return True
 
     def extract_ifc_spaces(self) -> None:
@@ -725,10 +763,18 @@ class IFCProcessor:
                 found[f"property:{value}"] = {'id': f"property:{value}", 'name': value, 'spaces': sorted(spaces),
                                               'occupancy': None}
         self.compartments = list(found.values())
+        if self.compartments:
+            self.compartment_source = 'property' if self.compartments[0]['id'].startswith('property:') else 'zones'
 
-    def record_door(self, door, floor_index: int, cells: List[int]) -> None:
-        """Keep what the IFC says about a door, so exits can be found from data instead of geometry alone."""
+    def record_door(self, door, floor_index: int, cells: List[int], key=None) -> None:
+        """Keep what the IFC says about a door, so exits can be found from data instead of geometry alone, and its
+        fire rating, closer, operation, width and swing for the door checks. swing is the plan direction the leaf
+        opens to, in grid axes (rows follow x, columns y)."""
         door_common = ifcopenshell.util.element.get_psets(door).get('Pset_DoorCommon', {})
+        key = key if key is not None else (0, door.id())
+        if key not in self._door_info:
+            scale = self.unit_scales[key[0]] if key[0] < len(self.unit_scales) else 1.0
+            self._door_info[key] = ifc_fire_data.door_info(door, scale)
         self.doors.append({
             'guid': door.GlobalId,
             'name': door.Name,
@@ -736,7 +782,109 @@ class IFCProcessor:
             'cells': cells,  # [start_x, end_x, start_y, end_y], inclusive
             'is_external': door_common.get('IsExternal'),
             'fire_exit': door_common.get('FireExit'),
+            **self._door_info[key],
         })
+
+    def label_wall(self, wall, key, floor_index: int, covered) -> None:
+        """Remember which wall covers which cells of a floor, to find the walls around each space."""
+        if self.wall_labels is None:
+            self.wall_labels = [None] * len(self.floors)
+        if self.wall_labels[floor_index] is None:
+            self.wall_labels[floor_index] = np.zeros(self.grids[floor_index].shape, dtype=np.int32)
+        if key not in self._wall_ids:
+            self._wall_ids[key] = len(self._all_walls)
+            self._all_walls.append(ifc_fire_data.wall_info(wall))
+        xs, ys = covered
+        self.wall_labels[floor_index][xs, ys] = self._wall_ids[key] + 1
+
+    def link_spaces(self) -> None:
+        """Each IfcSpace's bounding walls and doors: those touching its footprint grown by about 0.25 m. The walls
+        and doors of stairwells and evacuation routes get their fire ratings checked. Only walls that bound a space
+        are kept (space 'walls' holds indices into self.walls, 'doors' door GUIDs)."""
+        from scipy import ndimage
+        reach = max(2, int(np.ceil(0.25 / self.grid_size)) + 1)
+        used: Dict[int, int] = {}
+        doors_by_floor = defaultdict(list)
+        for i, door in enumerate(self.doors):
+            doors_by_floor[door['floor']].append(i)
+        for space in self.ifc_spaces:
+            f = space['floor']
+            runs = np.asarray(space['runs'], dtype=np.int64).reshape(-1, 3)
+            space['walls'], space['doors'] = [], []
+            if len(runs) == 0:
+                continue
+            x0, x1 = max(int(runs[:, 0].min()) - reach, 0), int(runs[:, 0].max()) + reach + 1
+            y0, y1 = max(int(runs[:, 1].min()) - reach, 0), int(runs[:, 2].max()) + reach + 1
+            mask = np.zeros((x1 - x0, y1 - y0), bool)
+            for x, a, b in runs:
+                mask[x - x0, a - y0:b - y0 + 1] = True
+            grown = ndimage.binary_dilation(mask, iterations=reach)
+            labels = self.wall_labels[f] if self.wall_labels is not None else None
+            if labels is not None:
+                window = labels[x0:x1, y0:y1]
+                touched = window[grown[:window.shape[0], :window.shape[1]]]
+                ids, counts = np.unique(touched[touched > 0], return_counts=True)
+                for wid, n in zip(ids, counts):
+                    if n >= 2:
+                        space['walls'].append(used.setdefault(int(wid) - 1, len(used)))
+            for i in doors_by_floor.get(f, []):
+                dx0, dx1, dy0, dy1 = self.doors[i]['cells']
+                a0, a1 = max(dx0 - x0, 0), min(dx1 - x0 + 1, grown.shape[0])
+                b0, b1 = max(dy0 - y0, 0), min(dy1 - y0 + 1, grown.shape[1])
+                if a0 < a1 and b0 < b1 and grown[a0:a1, b0:b1].any():
+                    space['doors'].append(self.doors[i]['guid'])
+        order = sorted(used, key=used.get)
+        self.walls = [self._all_walls[w] for w in order]
+        self.wall_labels = None
+
+    def floor_at(self, z: float) -> Optional[int]:
+        """The floor whose level is the highest at or below z (0.6 m margin), None below the lowest."""
+        index = None
+        for i, floor in enumerate(self.floors):
+            if floor['elevation'] - 0.6 <= z:
+                index = i
+        return index
+
+    def extract_stairs(self) -> None:
+        """Stair flights (and stairs without flights) with their riser, tread, width and floor."""
+        stairs_with_parts = set()
+        for (fi, _), (element, element_type) in self.targets.items():
+            if element_type == 'stair' and element.is_a('IfcStairFlight'):
+                parent = ifcopenshell.util.element.get_aggregate(element)
+                if parent is not None:
+                    stairs_with_parts.add((fi, parent.id()))
+        for key, (element, element_type) in self.targets.items():
+            if element_type != 'stair' or key in self.flat_stairs:
+                continue
+            if not (element.is_a('IfcStairFlight') or (element.is_a('IfcStair') and key not in stairs_with_parts)):
+                continue
+            verts = self.shapes[key][0] if key in self.shapes else None
+            scale = self.unit_scales[key[0]] if key[0] < len(self.unit_scales) else 1.0
+            info = ifc_fire_data.stair_flight_info(element, verts, scale)
+            info['floor'] = self.floor_at(info['z']) if info.get('z') is not None else None
+            self.stairs.append(info)
+
+    def extract_equipment(self) -> None:
+        for fi, ifc in enumerate(self.files()):
+            scale = self.unit_scales[fi] if fi < len(self.unit_scales) else 1.0
+            for item in ifc_fire_data.scan_equipment(ifc, scale):
+                item['floor'] = self.floor_at(item['xyz'][2])
+                item['xy'] = item.pop('xyz')[:2]
+                if item['floor'] is not None:
+                    self.equipment.append(item)
+
+    def place_on_grid(self, items: List[Dict[str, Any]]) -> None:
+        """Grid cell [row, col] of items with a world 'xy' (after trimming)."""
+        rows, cols = self.grids[0].shape if self.grids else (0, 0)
+        for item in items:
+            xy = item.pop('xy', None)
+            item.pop('z', None)
+            if xy is None:
+                item['cell'] = None
+                continue
+            r = int((xy[0] - self.bbox['min_x']) / self.grid_size)
+            c = int((xy[1] - self.bbox['min_y']) / self.grid_size)
+            item['cell'] = [min(max(r, 0), rows - 1), min(max(c, 0), cols - 1)]
 
     def mark_door(self, floor_index: int, verts: np.ndarray, extension: float = 0.1) -> List[int]:
         """Mark a door's footprint along its own orientation (rotated buildings keep narrow doors).
@@ -789,12 +937,12 @@ class IFCProcessor:
             z = tris[:, :, 2]
             tris = tris[(z.min(axis=1) < floor['elevation'] + 2) & (z.max(axis=1) > floor['elevation'])]
         if len(tris) == 0:
-            return
+            return None
         origin = np.array([self.bbox['min_x'], self.bbox['min_y']])
         plan = (tris[:, :, :2] - origin) / self.grid_size
         xs, ys = cells_overlapping_triangles(plan, grid.shape)
         if len(xs) == 0:
-            return
+            return None
         current = grid[xs, ys]
         if element_type == 'wall':
             allowed = current != 'door'
@@ -805,6 +953,7 @@ class IFCProcessor:
         else:
             allowed = np.ones(len(xs), bool)
         grid[xs[allowed], ys[allowed]] = element_type
+        return xs, ys
 
     def mark_cells(self, triangle: List[List[float]], grid: np.ndarray, floor: Dict[str, float], element_type: str) -> None:
         """One triangle given as three [x, y, z] points (kept for callers of the old interface)."""

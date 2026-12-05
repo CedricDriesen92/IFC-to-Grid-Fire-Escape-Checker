@@ -43,7 +43,7 @@ function rows() {
 export function renderResults() {
     const res = state.results;
     const panel = $('results');
-    if (!res) { panel.classList.add('hidden'); return; }
+    if (!res) { panel.classList.add('hidden'); renderHeightInfo(); return; }
     panel.classList.remove('hidden');
     $('results-stale').classList.toggle('hidden', !res.stale);
 
@@ -78,6 +78,9 @@ export function renderResults() {
 
     renderDetail();
     renderCompartments();
+    renderBuilding();
+    renderFindings();
+    renderHeightInfo();
     $('not-checked').innerHTML = res.not_checked.map(t => `<li>${esc(t)}</li>`).join('');
 }
 
@@ -114,7 +117,18 @@ function renderCompartments() {
 }
 
 export function initResults() {
-    ['results-filter', 'results-this-floor', 'results-search'].forEach(id => $(id).addEventListener('input', renderResults));
+    ['results-filter', 'findings-filter', 'results-this-floor', 'results-search'].forEach(id => $(id).addEventListener('input', renderResults));
+    document.querySelectorAll('#results-tabs [data-tab]').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+    $('findings-view').addEventListener('click', e => {
+        const el = e.target.closest('.finding.go');
+        if (!el) return;
+        document.querySelectorAll('.finding.picked').forEach(x => x.classList.remove('picked'));
+        el.classList.add('picked');
+        const f = state.results.findings[Number(el.dataset.i)];
+        const route = state.results.routes.find(r => r.space_id === f.space_id);
+        if (route && state.selected !== route.space_id) emit('select', route.space_id);
+        if (f.cell) emit('goto', { row: f.cell[0], col: f.cell[1], floor: f.cell[2] ?? f.floor, mark: true });
+    });
     $('results-close').onclick = () => $('results').classList.add('hidden');
     $('results-table').querySelector('thead').addEventListener('click', e => {
         const key = e.target.closest('th')?.dataset.sort;
@@ -157,4 +171,108 @@ async function setOccupancy(id, value) {
         await api.overrides(state.project.id, { occupancy: { [id]: value } });
         emit('rerun');
     } catch (err) { errorToast(err); }
+}
+
+// ------------------------------------------------------------------ height class, building checks, readiness
+
+const CLASS_NAME = { LG: 'low', MG: 'medium-height', HG: 'high' };
+const ANNEX = { LG: '2/1', MG: '3/1', HG: '4/1' };
+const STATUS_ORDER = ['fail', 'check', 'no_data', 'pass'];
+const STATUS_LABEL = { fail: 'Fail', check: 'Check', no_data: 'No data', pass: 'Pass' };
+let tab = 'spaces';
+
+export function renderHeightInfo() {
+    const box = $('height-info');
+    const chosen = $('height-class').value;
+    const b = state.results && state.results.building;
+    let text = '';
+    if (b && b.h != null) {
+        const auto = `h ≈ ${b.h.toFixed(1)} m (${esc(floorName(b.top))} above ${esc(floorName(b.base))})`;
+        text = !chosen ? `${auto}: ${b.class}.` : chosen === b.class ? `${auto}: ${b.class}, as set.`
+            : `Set to ${chosen}. From the storeys: ${auto}, which is ${b.class}.`;
+        if (b.near_limit) text += ' <span class="text-amber-300">Close to a class limit: check h against the road level.</span>';
+    } else if (b) {
+        text = chosen ? `Set to ${chosen}.` : 'One occupied floor: LG unless set otherwise.';
+    } else {
+        text = chosen ? `Set to ${chosen}.` : 'Worked out from the storeys when the checks run.';
+    }
+    box.innerHTML = text;
+    const cls = chosen || (b && b.class_used);
+    $('scope-line').textContent = cls ? `KB 7 July 1994, annex ${ANNEX[cls]}, ${CLASS_NAME[cls]} buildings (${cls}).`
+        : 'KB 7 July 1994, annex 2/1, 3/1 or 4/1 by height class.';
+}
+
+export function renderReadiness() {
+    const box = $('readiness');
+    const r = state.project && state.project.readiness;
+    if (!r || !r.checks.length) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    const icon = { ok: '<span class="text-green-400">✓</span>', warn: '<span class="text-amber-300">!</span>', missing: '<span class="text-red-400">✗</span>' };
+    const warn = r.checks.filter(c => c.status !== 'ok').length;
+    $('readiness-badge').innerHTML = warn ? `<span class="badge-warn">${warn} to improve</span>` : '<span class="text-green-400">complete</span>';
+    $('readiness-files').innerHTML = r.files.map(f => esc([f.name, f.schema, f.application, f.discipline].filter(Boolean).join(' · '))).join('<br>');
+    $('readiness-list').innerHTML = r.checks.map(c => `<li class="flex gap-1"><span class="w-3 shrink-0">${icon[c.status] || ''}</span><span>${esc(c.text)}</span></li>`).join('');
+    if (warn && box.dataset.seen !== state.project.id) { box.open = true; box.dataset.seen = state.project.id; }
+}
+
+function findingRows() {
+    const res = state.results;
+    const filter = $('findings-filter').value;
+    const thisFloor = $('results-this-floor').checked;
+    const q = $('results-search').value.trim().toLowerCase();
+    return (res.findings || []).filter(f => {
+        if (filter === 'open' && f.status === 'pass') return false;
+        if (!['open', 'all'].includes(filter) && f.status !== filter) return false;
+        if (thisFloor && f.floor != null && f.floor !== state.currentFloor) return false;
+        if (q && !`${f.text} ${f.space || ''} ${f.article || ''}`.toLowerCase().includes(q)) return false;
+        return true;
+    });
+}
+
+function renderFindings() {
+    const res = state.results;
+    const counts = res.finding_counts || {};
+    const open = (counts.fail || 0) + (counts.check || 0);
+    const badge = $('findings-badge');
+    badge.innerHTML = res.findings ? `<span class="${counts.fail ? 'text-red-300' : open ? 'text-amber-300' : 'text-green-300'}">${counts.fail || 0} / ${counts.check || 0} / ${counts.no_data || 0}</span>` : '';
+    badge.title = 'fail / check / no data';
+    if (tab !== 'findings') return;
+    const view = $('findings-view');
+    if (!res.findings) { view.innerHTML = '<p class="p-3 text-xs text-gray-400">Run the checks again for the building checks.</p>'; return; }
+    const list = findingRows();
+    if (!list.length) { view.innerHTML = '<p class="p-3 text-xs text-gray-400">Nothing here.</p>'; return; }
+    let html = '';
+    for (const status of STATUS_ORDER) {
+        const items = list.filter(f => f.status === status);
+        if (!items.length) continue;
+        html += `<div class="px-3 pt-2 pb-1 font-semibold text-xs sticky top-0 bg-dark-200"><span class="dot ${status}"></span> ${STATUS_LABEL[status]} (${items.length})</div>`;
+        html += items.map(f => {
+            const i = res.findings.indexOf(f);
+            const where = [f.space, f.floor != null ? floorName(f.floor) : null].filter(Boolean).map(esc).join(' · ');
+            const go = f.cell || res.routes.some(r => r.space_id === f.space_id);
+            const elements = f.guids && f.guids.length ? ` · ${f.guids.length} element${f.guids.length > 1 ? 's' : ''}` : '';
+            return `<div class="finding ${go ? 'go' : ''}" data-i="${i}" title="${go ? 'Show on the plan' : ''}">
+                <div>${esc(f.text)}</div>
+                <div class="text-gray-500">${esc(f.article || '')}${where ? ' · ' + where : ''}${elements}</div></div>`;
+        }).join('');
+    }
+    view.innerHTML = html;
+}
+
+function setTab(name) {
+    tab = name;
+    document.querySelectorAll('#results-tabs [data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    $('spaces-view').classList.toggle('hidden', name !== 'spaces');
+    $('findings-view').classList.toggle('hidden', name !== 'findings');
+    $('results-filter').classList.toggle('hidden', name !== 'spaces');
+    $('findings-filter').classList.toggle('hidden', name !== 'findings');
+    renderResults();
+}
+
+function renderBuilding() {
+    const b = state.results.building;
+    if (!b) { $('results-building').innerHTML = ''; return; }
+    const cls = b.class_used;
+    const h = b.h != null ? ` · h ≈ ${b.h.toFixed(1)} m` : '';
+    $('results-building').innerHTML = `<b>${cls}</b>, ${CLASS_NAME[cls]} building${h}${b.set ? ' (class set by hand)' : ''} · KB annex ${ANNEX[cls]}`;
 }

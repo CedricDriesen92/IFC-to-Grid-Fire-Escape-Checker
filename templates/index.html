@@ -68,6 +68,13 @@
                         </details>
                         <button type="submit" class="btn-primary w-full">Load model</button>
                     </form>
+                    <a href="/api/ids" download class="block text-xs text-gray-400 hover:text-gray-200 underline"
+                       title="An IDS file (buildingSMART) of the properties these checks read. Check a model against it in your BIM tool before uploading.">Model requirements (IDS file)</a>
+                    <details id="readiness" class="hidden">
+                        <summary class="cursor-pointer text-gray-400" title="What this model gives the checks: properties found, and what is missing">Model readiness <span id="readiness-badge"></span></summary>
+                        <div id="readiness-files" class="text-xs text-gray-500 mt-1"></div>
+                        <ul id="readiness-list" class="text-xs space-y-1 mt-1"></ul>
+                    </details>
                     <div>
                         <div class="text-gray-400 mt-2 mb-1">Recent projects</div>
                         <ul id="recent-projects" class="space-y-1 max-h-40 overflow-y-auto text-xs"></ul>
@@ -99,7 +106,7 @@
                         <span id="brush-size-value" class="w-8 text-right">1</span>
                     </div>
                     <div class="flex items-center gap-2">
-                        <label for="clear-width" class="w-24" title="Minimum clear width of routes and doors (LG 4.4.1.1: 0.80 m)">Clear width</label>
+                        <label for="clear-width" class="w-24" title="Minimum clear width of routes and doors (4.4.1.1: 0.80 m in every height class)">Clear width</label>
                         <select id="clear-width" class="inp flex-1"></select>
                     </div>
                     <label class="chk"><input type="checkbox" id="show-buffer"> Show narrow cells</label>
@@ -134,6 +141,16 @@
                 <h2 class="step-title"><span class="step-no">3</span> Check the routes</h2>
                 <div class="step-body space-y-2">
                     <div class="flex items-center gap-2">
+                        <label for="height-class" class="w-24" title="Annex 1, 1.2: low (LG) under 10 m, medium (MG) 10 to 25 m, high (HG) over 25 m, measured from the floor of the highest storey to the lowest road fire engines can use">Height class</label>
+                        <select id="height-class" class="inp flex-1">
+                            <option value="">Automatic</option>
+                            <option value="LG">LG, low (h &lt; 10 m)</option>
+                            <option value="MG">MG, medium (10 to 25 m)</option>
+                            <option value="HG">HG, high (h &gt; 25 m)</option>
+                        </select>
+                    </div>
+                    <div id="height-info" class="text-xs text-gray-400"></div>
+                    <div class="flex items-center gap-2">
                         <label for="space-source" class="w-24">Spaces</label>
                         <select id="space-source" class="inp flex-1">
                             <option value="ifc">IfcSpaces (detected where none)</option>
@@ -141,11 +158,11 @@
                         </select>
                     </div>
                     <div class="flex items-center gap-2">
-                        <label for="default-occupancy" class="w-24" title="Occupancy of compartments without their own value (LG 2.2.1)">Occupancy</label>
+                        <label for="default-occupancy" class="w-24" title="Occupancy of compartments without their own value (2.2.1)">Occupancy</label>
                         <input type="number" id="default-occupancy" min="0" step="1" placeholder="persons per compartment" class="inp flex-1">
                     </div>
                     <label class="chk"><input type="checkbox" id="require-second-exit"> Always require a second exit</label>
-                    <label class="chk" title="Stairs that reach the evacuation level (LG 4.4.1.2)"><input type="checkbox" id="stairs-as-exits" checked> Stairs count as exits</label>
+                    <label class="chk" title="Stairs that reach the evacuation level (4.4.1.2, 4.4.2)"><input type="checkbox" id="stairs-as-exits" checked> Stairs count as exits</label>
                     <details>
                         <summary class="cursor-pointer text-gray-400">More options</summary>
                         <label class="chk mt-1"><input type="checkbox" id="allow-diagonal" checked> Diagonal moves</label>
@@ -153,23 +170,16 @@
                         <label class="chk"><input type="checkbox" id="include-empty"> Empty cells count as floor</label>
                     </details>
                     <button id="run-checks" class="btn-primary w-full" title="Run the checks (R)">Run checks</button>
-                    <p class="text-xs text-gray-400">KB annex 2/1, low buildings (LG 2.2.1, 4.4.1.1, 4.4.1.2).</p>
+                    <p id="scope-line" class="text-xs text-gray-400">KB 7 July 1994, annex 2/1, 3/1 or 4/1 by height class.</p>
                 </div>
             </section>
 
             <section class="step" data-step="4">
                 <h2 class="step-title"><span class="step-no">4</span> Export</h2>
                 <div class="step-body space-y-2">
-                    <div class="flex items-center gap-2">
-                        <label for="language" class="w-24">Report language</label>
-                        <select id="language" class="inp flex-1">
-                            <option value="en">English</option>
-                            <option value="nl">Nederlands</option>
-                            <option value="fr">Français</option>
-                        </select>
-                    </div>
-                    <div class="grid grid-cols-3 gap-1">
+                    <div class="grid grid-cols-2 gap-1">
                         <button id="export-pdf" class="btn">PDF report</button>
+                        <button id="export-bcf" class="btn" title="Failures and points to check as BCF 2.1 issues, with the elements selected, for Revit, Solibri, BIMcollab and others">BCF issues</button>
                         <button id="export-ifc" class="btn">IFC + routes</button>
                         <button id="export-grid" class="btn">Grid file</button>
                     </div>
@@ -202,7 +212,12 @@
                     <button id="results-stale" class="badge-warn hidden" title="The grid changed since the last run">Out of date: run again</button>
                     <button id="results-close" class="ml-auto tb" title="Hide results">×</button>
                 </div>
+                <div id="results-building" class="text-xs text-gray-300"></div>
                 <div id="results-summary" class="grid grid-cols-4 gap-2 text-center"></div>
+                <div class="flex gap-1" id="results-tabs">
+                    <button class="tb active" data-tab="spaces">Spaces and routes</button>
+                    <button class="tb" data-tab="findings">Building checks <span id="findings-badge"></span></button>
+                </div>
                 <div class="flex items-center gap-2">
                     <select id="results-filter" class="inp">
                         <option value="all">All spaces</option>
@@ -211,10 +226,19 @@
                         <option value="ok">OK</option>
                     </select>
                     <label class="chk"><input type="checkbox" id="results-this-floor"> This floor</label>
-                    <input id="results-search" class="inp flex-1" placeholder="Search spaces">
+                    <select id="findings-filter" class="inp hidden">
+                        <option value="open">Fail, check, no data</option>
+                        <option value="fail">Fail</option>
+                        <option value="check">Check</option>
+                        <option value="no_data">No data</option>
+                        <option value="pass">Pass</option>
+                        <option value="all">All</option>
+                    </select>
+                    <input id="results-search" class="inp flex-1" placeholder="Search">
                 </div>
             </div>
-            <div class="flex-1 overflow-y-auto">
+            <div id="findings-view" class="flex-1 overflow-y-auto hidden"></div>
+            <div id="spaces-view" class="flex-1 overflow-y-auto">
                 <table class="w-full text-xs" id="results-table">
                     <thead class="sticky top-0 bg-dark-300">
                         <tr>
@@ -233,7 +257,7 @@
             <div id="results-detail" class="border-t border-dark-300 p-3 space-y-1 max-h-64 overflow-y-auto hidden"></div>
             <details class="border-t border-dark-300 p-3">
                 <summary class="cursor-pointer font-semibold">Compartments and occupancy</summary>
-                <p class="text-xs text-gray-400 my-1">Occupancy sets the exits required (LG 2.2.1). Without IFC compartments, each floor is one.</p>
+                <p class="text-xs text-gray-400 my-1">Occupancy sets the exits required (2.2.1) and the width needed (annex 1, 5.6). Without IFC compartments, each floor is one.</p>
                 <table class="w-full text-xs" id="compartments-table"><tbody></tbody></table>
             </details>
             <details class="border-t border-dark-300 p-3">

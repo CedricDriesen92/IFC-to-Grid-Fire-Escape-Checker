@@ -30,6 +30,7 @@ export const state = {
     detectedExits: null,    // [[row, col, floor]] when exits are detected
     exitsNote: null,        // what to check about them ({marked_interior, open_envelope})
     mode: '2d',
+    focus: null,            // { row, col, floor } of the building check picked in the results
 };
 
 const listeners = {};

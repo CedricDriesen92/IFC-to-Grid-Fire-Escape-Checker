@@ -4,7 +4,7 @@ import { api, waitForJob, download } from './api.js';
 import { toast, errorToast, jobDialog, busy, steps, showDialog } from './ui.js';
 import { PlanView } from './view2d.js';
 import { attachTools, isTyping, spaceAt } from './tools.js';
-import { initResults, renderResults, renderDetail } from './results.js';
+import { initResults, renderResults, renderDetail, renderHeightInfo, renderReadiness } from './results.js';
 import { show3d, hide3d, refresh3d } from './view3d.js';
 
 const $ = id => document.getElementById(id);
@@ -77,6 +77,7 @@ async function openProject(id) {
         $('empty-state').classList.add('hidden');
         $('legend').classList.remove('hidden');
         applySettingsToControls();
+        renderReadiness();
         renderFloorTabs();
         updateUndo();
         await refreshExits();
@@ -193,7 +194,7 @@ function clearWidthOptions() {
         const w = 2 * b * gs;
         const o = document.createElement('option');
         o.value = b;
-        o.textContent = b === 0 ? 'Not checked' : `${w.toFixed(2)} m${Math.abs(w - 0.8) < 1e-6 ? ' (LG minimum)' : ''}`;
+        o.textContent = b === 0 ? 'Not checked' : `${w.toFixed(2)} m${Math.abs(w - 0.8) < 1e-6 ? ' (KB minimum)' : ''}`;
         sel.appendChild(o);
     }
 }
@@ -209,7 +210,7 @@ function applySettingsToControls() {
     $('allow-diagonal').checked = !!s.allow_diagonal;
     $('minimize-cost').checked = !!s.minimize_cost;
     $('include-empty').checked = !!s.include_empty;
-    $('language').value = s.language || 'en';
+    $('height-class').value = s.height_class || '';
 }
 
 // Changes are saved in order, and the checks wait for them (otherwise a run could use the old settings).
@@ -249,7 +250,7 @@ $('stairs-as-exits').onchange = e => saveSetting({ stairs_as_exits: e.target.che
 $('allow-diagonal').onchange = e => saveSetting({ allow_diagonal: e.target.checked });
 $('minimize-cost').onchange = e => saveSetting({ minimize_cost: e.target.checked });
 $('include-empty').onchange = e => saveSetting({ include_empty: e.target.checked });
-$('language').onchange = e => saveSetting({ language: e.target.value });
+$('height-class').onchange = e => { saveSetting({ height_class: e.target.value || null }); renderHeightInfo(); };
 $('show-buffer').onchange = e => { state.showBuffer = e.target.checked; view.invalidate(); };
 $('show-results').onchange = e => { state.showResults = e.target.checked; view.request(); };
 $('brush-size').oninput = e => { state.brush = Number(e.target.value); $('brush-size-value').textContent = state.brush; view.request(); };
@@ -356,7 +357,11 @@ on('select', id => {
     renderResults();
     view.request();
 });
-on('goto', ({ row, col, floor }) => { if (floor !== state.currentFloor) setFloor(floor); view.centerOn(row, col, 10); });
+on('goto', ({ row, col, floor, mark }) => {
+    state.focus = mark ? { row, col, floor } : null;
+    if (floor !== state.currentFloor) setFloor(floor);
+    view.centerOn(row, col, 10);
+});
 
 function insideView(row, col) {
     const x = view.panX + (col + 0.5) * view.scale, y = view.panY + (row + 0.5) * view.scale;
@@ -381,12 +386,13 @@ on('hover', cell => {
 async function exportKind(kind, button) {
     if (!state.project) return;
     await busy(button, async () => {
-        const query = kind === 'pdf' ? { lang: $('language').value } : kind === 'ifc' ? { file: $('export-target').value || 0 } : null;
+        const query = kind === 'ifc' ? { file: $('export-target').value || 0 } : null;
         try { await download(api.exportUrl(state.project.id, kind, query)); }
         catch (e) { errorToast(e); }
     });
 }
 $('export-pdf').onclick = e => exportKind('pdf', e.target);
+$('export-bcf').onclick = e => exportKind('bcf', e.target);
 $('export-ifc').onclick = e => {
     if (state.project && !state.project.meta.ifc_file) { $('attach-ifc').click(); return; }
     exportKind('ifc', e.target);

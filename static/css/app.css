@@ -47,3 +47,8 @@ select option { background: #2D2D2D; color: #e5e7eb; }
 .toast.error { border-color: #ef4444; } .toast.success { border-color: #22c55e; } .toast.warn { border-color: #f59e0b; }
 .legend-chip { display: inline-block; width: 0.8rem; height: 0.8rem; margin-right: 0.35rem; vertical-align: -2px; border: 1px solid #555; }
 kbd { background: #3C3C3C; border-radius: 0.25rem; padding: 0 0.3rem; font-family: inherit; }
+.dot.fail { background: #ef4444; } .dot.check { background: #f59e0b; } .dot.no_data { background: #6b7280; } .dot.pass { background: #22c55e; }
+.finding { padding: 0.35rem 0.75rem; border-bottom: 1px solid #2f2f2f; font-size: 0.75rem; }
+.finding.go { cursor: pointer; }
+.finding.go:hover { background: #3a3a3a; }
+.finding.picked { background: #410B13; }

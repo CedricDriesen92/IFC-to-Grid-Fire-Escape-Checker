@@ -536,6 +536,22 @@ def project_dir(monkeypatch):
     shutil.rmtree(directory, ignore_errors=True)
 
 
+def test_idle_projects_leave_memory_and_come_back_with_their_results(project_dir, monkeypatch):
+    import projects
+    monkeypatch.setattr(projects, 'MAX_LOADED', 2)
+    store = projects.ProjectStore()
+    g = to_codes([l_shaped_floor()])
+    meta = {'grid_size': GS, 'floors': [{'elevation': 0.0, 'name': 'L0'}], 'bbox': {'min_x': 0, 'min_y': 0}}
+    made = [store.create('p0', dict(meta), g)]
+    made[0].results = {'routes': [], 'stale': False}
+    made += [store.create(f'p{i}', dict(meta), g) for i in range(1, 4)]   # p0 is least recently used, beyond MAX_LOADED
+    assert len(store.projects) <= 2 and made[0].id not in store.projects
+    again = store.get(made[0].id)
+    assert again is not made[0] and again.results == {'routes': [], 'stale': False}
+    for p in store.projects.values():
+        p.cancel_save()
+
+
 def test_project_lifecycle(client, project_dir):
     """Upload a grid file, edit, undo and redo, set use and occupancy, analyse, export, reload from disk."""
     import json as _json
@@ -761,7 +777,11 @@ def test_several_files_in_one_project(client, project_dir, duplex_halves):
     pid = status['result']['project_id']
     state = client.get(f'/api/projects/{pid}').get_json()
     assert state['meta']['source_files'] == ['walls.ifc', 'rest.ifc'] and len(state['meta']['ifc_files']) == 2
-    assert client.post(f'/api/projects/{pid}/analyse').get_json()['routes']
+    # an upload keeps what the building checks read (walls, stairs, equipment) and the readiness report
+    assert state['readiness'] and state['readiness']['checks'] and state['meta']['walls'] and state['meta']['stairs']
+    res = client.post(f'/api/projects/{pid}/analyse').get_json()
+    codes = {f['code'] for f in res['findings']}
+    assert res['routes'] and 'stairwell_walls' in codes and 'stairwell_reconvert' not in codes
     for index in (0, 1):
         export = client.get(f'/api/projects/{pid}/export/ifc?file={index}')
         assert export.status_code == 200 and ('walls' if index == 0 else 'rest') in export.headers['Content-Disposition']
@@ -798,7 +818,7 @@ def test_checks_run_in_the_background_with_progress(client, project_dir):
                       content_type='multipart/form-data').get_json()['project']['id']
     seen = []
     results = app_module.store.get(pid).analyse(lambda f, m: seen.append((f, m)))
-    assert results['routes'] and seen[0][1] == 'Finding the spaces' and seen[-1][1] == 'Checking the rules'
+    assert results['routes'] and seen[0][1] == 'Finding the spaces' and seen[-1][1] == 'Checking walls, doors, stairs and equipment'
     assert all(a[0] <= b[0] for a, b in zip(seen, seen[1:]))           # progress only goes forward
     r = client.post(f'/api/projects/{pid}/analyse?background=1')
     assert r.status_code == 202

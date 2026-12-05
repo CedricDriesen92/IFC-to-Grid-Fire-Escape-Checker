@@ -245,11 +245,13 @@ def plan_legend(tr, width: float, font: str) -> Drawing:
 
 def build_pdf(routes: List[Dict[str, Any]], floors: List[Dict[str, Any]], filename: str, lang: str = 'en',
               compartments: Optional[List[Dict[str, Any]]] = None, occupancy: Optional[float] = None,
-              needed: int = 1, plans: Optional[Dict[str, Any]] = None) -> bytes:
+              needed: int = 1, plans: Optional[Dict[str, Any]] = None, building: Optional[Dict[str, Any]] = None,
+              findings: Optional[List[Dict[str, Any]]] = None, readiness: Optional[Dict[str, Any]] = None) -> bytes:
     """routes: results with 'violations' (and optionally 'use', 'compartment'); compartments: as returned by a
     project analysis (name, occupancy, needed). Without compartments one occupancy and number of exits is shown.
     plans: {'codes': a grid per floor, 'grid_size', 'bbox', 'spaces', 'exits'} adds a plan of each floor with its
-    routes (on a landscape page when the floor is wider than it is deep)."""
+    routes (on a landscape page when the floor is wider than it is deep). building, findings and readiness come from
+    a project analysis (kb_rules / compliance / ifc_fire_data); without them the report is the older routes-only one."""
     tr = lambda key, **kw: i18n.t(lang, key, **kw)  # noqa: E731
     buffer = BytesIO()
     doc = BaseDocTemplate(buffer, pagesize=A4, leftMargin=MARGIN, rightMargin=MARGIN, topMargin=MARGIN,
@@ -270,8 +272,18 @@ def build_pdf(routes: List[Dict[str, Any]], floors: List[Dict[str, Any]], filena
 
     elements.append(Paragraph(tr('title'), styles['Title']))
     elements.append(Paragraph(f"{tr('file')}: {escape(filename)}", styles['Heading2']))
-    elements.append(Paragraph(tr('scope'), styles['BodyText']))
+    cls = (building or {}).get('class_used')
+    elements.append(Paragraph(escape(i18n.scope(lang, cls)) if cls else tr('scope_legacy'), styles['BodyText']))
     elements.append(Spacer(1, 8))
+    if building:
+        elements.append(Paragraph(tr('building'), styles['Heading2']))
+        elements.append(Paragraph(escape(tr('building_class', cls=cls, class_name=tr('class_' + cls))), styles['BodyText']))
+        height = next((f for f in findings or [] if f['code'] == 'height_class'), None)
+        if height:
+            elements.append(Paragraph(escape(i18n.finding_text(lang, height)), styles['BodyText']))
+        if building.get('set'):
+            elements.append(Paragraph(tr('class_set_by_hand'), styles['BodyText']))
+        elements.append(Spacer(1, 8))
 
     second_column = needed >= 2 or any((c.get('needed') or 1) >= 2 for c in compartments or [])
     if compartments:
@@ -298,6 +310,30 @@ def build_pdf(routes: List[Dict[str, Any]], floors: List[Dict[str, Any]], filena
                 for item in items:
                     elements.append(Paragraph(f"- {escape(item)}", styles['BodyText']))
     elements.append(Spacer(1, 12))
+
+    if findings is not None:
+        elements.append(Paragraph(tr('findings'), styles['Heading2']))
+        shown = [f for f in findings if f['status'] in ('fail', 'check', 'no_data')]
+        passes = sum(1 for f in findings if f['status'] == 'pass' and f['code'] != 'height_class')
+        if shown:
+            rows = [[tr('col_status'), tr('col_article'), tr('col_space'), tr('col_finding')]]
+            for f in shown:
+                where = [f.get('space') or '']
+                if f.get('floor') is not None and 0 <= f['floor'] < len(floors):
+                    where.append(str(floors[f['floor']].get('name') or f['floor']))
+                rows.append([tr('status_' + f['status']), f.get('article') or '', ', '.join(w for w in where if w),
+                             i18n.finding_text(lang, f)])
+            table = _table(rows, [55, 60, 95, doc.width - 210], cell, head)
+            shade = {'fail': colors.pink, 'check': colors.lightyellow}
+            for i, f in enumerate(shown, start=1):
+                if f['status'] in shade:
+                    table.setStyle(TableStyle([('BACKGROUND', (0, i), (-1, i), shade[f['status']])]))
+            elements.append(table)
+        else:
+            elements.append(Paragraph(tr('none_found'), styles['BodyText']))
+        if passes:
+            elements.append(Paragraph(escape(tr('passes_hidden', count=passes)), styles['BodyText']))
+        elements.append(Spacer(1, 12))
 
     elements.append(Paragraph(tr('overview'), styles['Heading2']))
     codes = (plans or {}).get('codes') or []
@@ -340,8 +376,18 @@ def build_pdf(routes: List[Dict[str, Any]], floors: List[Dict[str, Any]], filena
         elements.append(table)
         elements.append(Spacer(1, 10))
 
+    if readiness and readiness.get('checks'):
+        elements.append(Paragraph(tr('readiness'), styles['Heading2']))
+        for f in readiness.get('files') or []:
+            parts = [f.get('name'), f.get('schema'), f.get('application'), f.get('discipline')]
+            elements.append(Paragraph(escape(' · '.join(str(p) for p in parts if p)), cell))
+        mark = {'ok': '+', 'warn': '!', 'missing': '-'}
+        for c in readiness['checks']:
+            elements.append(Paragraph(f"{mark.get(c['status'], '')} {escape(i18n.readiness_text(lang, c))}", styles['BodyText']))
+        elements.append(Spacer(1, 12))
+
     elements.append(Paragraph(tr('not_checked'), styles['Heading2']))
-    for item in i18n.not_checked(lang):
+    for item in i18n.not_checked(lang, cls):
         elements.append(Paragraph(f"- {escape(item)}", styles['BodyText']))
 
     doc.build(elements)

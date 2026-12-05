@@ -226,6 +226,8 @@ export class PlanView {
         if (state.start && state.start.floor === state.currentFloor) this.dot(state.start.row, state.start.col, 6, '#22c55e');
         for (const g of state.goals) if (g.floor === state.currentFloor) this.dot(g.row, g.col, 6, '#3b82f6');
         if (state.path) this.polyline(state.path, '#facc15', 2.5);
+        const f = state.focus;   // the building check picked in the results
+        if (f && f.floor === state.currentFloor) { this.ring(f.row, f.col, 14, '#f43f5e'); this.ring(f.row, f.col, 9, '#ffffff'); }
     }
 
     drawPreview() {
