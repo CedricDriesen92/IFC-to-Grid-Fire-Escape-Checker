@@ -86,9 +86,6 @@ class Checker:
         self.walls = self.m.get('walls')
         groups = getattr(pf, 'last_groups', None) or []
         self.groups = groups
-        self.group_of = np.full(pf.N, -1, dtype=np.int64)
-        for gi, g in enumerate(groups):
-            self.group_of[g['nodes']] = gi
         self.field = getattr(pf, 'last_field', None)
 
     # ------------------------------------------------------------------ helpers
@@ -117,10 +114,8 @@ class Checker:
         g = int(self.field[2][self.index(r['furthest_point'])])
         if g >= 0:
             out.append(g)
-        if r.get('second_path'):
-            g2 = int(self.group_of[self.index(r['second_path'][-1])])
-            if g2 >= 0 and g2 not in out:
-                out.append(g2)
+        if r.get('second_group') is not None:
+            out.append(r['second_group'])
         return out
 
     def floor_name(self, f: Optional[int]) -> str:
@@ -257,9 +252,11 @@ class Checker:
             first = pf._follow(pred, start)
             single = (r.get('exits_reachable') or 0) < 2
             if single:
+                if r.get('exit_identity_uncertain'):
+                    continue
                 length = r['distance']
             else:
-                other = pf._second_route(start, int(nearest[start]), self.groups)
+                other, _ = pf._second_route(start, int(nearest[start]), self.groups)
                 if not other:
                     continue
                 tree = cKDTree(np.asarray([(x, y) for x, y, f in other if f == first[0][2]], dtype=float))
@@ -345,19 +342,32 @@ class Checker:
             else:
                 per, kind = self.R['width_per_person']['stair_up'], 'stair_up'
             required = kb_rules.required_width(c['occupancy'], per, unit)
-            measured = [self._exit_width(self.groups[g]) for g in groups]
-            known = [m for m in measured if m]
+            # Several rooms can end at different accesses to one stair. A door and its stair
+            # are in series. Keep the narrowest sampled width once for that destination.
+            by_exit = {}
+            for gi in groups:
+                access = self.groups[gi]
+                by_exit.setdefault(access['exit_id'], []).append(access)
+            if 0 in by_exit or any(sum(g['kind'] == 'stairwell door' for g in accesses) > 1
+                                   for accesses in by_exit.values()):
+                self.add('width_access_unknown', 'no_data', art, floor, compartment=c['name'])
+                continue
+            known = []
+            for accesses in by_exit.values():
+                widths = [self._exit_width(g) for g in accesses]
+                if all(widths):
+                    known.append(min(widths, key=lambda m: m['width']))
             provided = sum(kb_rules.width_units(m['width'] + WIDTH_TOLERANCE, unit) * unit for m in known)
             narrow = [m['width'] for m in known if m['width'] + WIDTH_TOLERANCE < self.R['min_width']]
             from_grid = any(m['source'] == 'grid' for m in known)
             if provided + 1e-9 >= required and not narrow:
                 status = 'pass'
-            elif len(known) < len(measured):
+            elif len(known) < len(by_exit):
                 status = 'no_data'
             else:
                 status = 'check' if from_grid else 'fail'
             self.add('width', status, art, floor, compartment=c['name'], occupancy=c['occupancy'],
-                     required=round(required, 2), provided=round(provided, 2), exits=len(groups),
+                     required=round(required, 2), provided=round(provided, 2), exits=len(by_exit),
                      widths=[m['width'] for m in known], kind=kind, source='grid' if from_grid else 'ifc',
                      narrow=narrow)
         if no_occupancy:
@@ -373,7 +383,8 @@ class Checker:
                 continue
             sids = [sid for sid in c['spaces'] if self.kind.get(sid) != 'parking']
             groups = sorted({g for sid in sids for g in self.exits_of_space(sid)})
-            if len(groups) < 2:
+            groups = [gi for gi in groups if self.groups[gi]['exit_id']]
+            if len({self.groups[gi]['exit_id'] for gi in groups}) < 2:
                 continue
             pts = [np.asarray(s['points'], dtype=float).reshape(-1, 2) for s in self.spaces
                    if s['id'] in set(sids) and s.get('points')]
@@ -386,7 +397,9 @@ class Checker:
                 nodes = self.groups[g]['nodes']
                 centres.append([float(((nodes // pf.C) % pf.R).mean()), float((nodes % pf.C).mean())])
             centres = np.asarray(centres)
-            separation = max(float(np.hypot(*(a - b))) for i, a in enumerate(centres) for b in centres[i + 1:]) * self.gs
+            separation = max(float(np.linalg.norm(centres[i] - centres[j]))
+                             for i in range(len(groups)) for j in range(i)
+                             if self.groups[groups[i]]['exit_id'] != self.groups[groups[j]]['exit_id']) * self.gs
             status = 'pass' if separation >= diagonal / 2 else 'check'
             self.add('zones', status, art, compartment=c['name'], separation=round(separation, 1),
                      half_diagonal=round(diagonal / 2, 1))
@@ -401,14 +414,14 @@ class Checker:
         art = self.art('between_stairwells')
         by_floor: Dict[int, List[int]] = {}
         for gi, g in enumerate(self.groups):
-            if g['kind'] == 'stairwell':
+            if g['kind'] == 'stairwell' and g['exit_id']:
                 by_floor.setdefault(int(g['nodes'][0] // (pf.R * pf.C)), []).append(gi)
         components = pf._planar_components()
         for f, gis in sorted(by_floor.items()):
             if f in self.evacuation or len(gis) < 2:
                 continue
             for gi in gis:
-                others = [o for o in gis if o != gi and
+                others = [o for o in gis if self.groups[o]['exit_id'] != self.groups[gi]['exit_id'] and
                           np.intersect1d(components[self.groups[o]['nodes']], components[self.groups[gi]['nodes']]).size]
                 if not others:
                     continue

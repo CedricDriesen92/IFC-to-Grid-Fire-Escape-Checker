@@ -368,6 +368,61 @@ class Pathfinder:
                         changed = True
         return leads
 
+    def _stair_access_ids(self, floor, stairs, enclosures, entrances, eligible):
+        """Verify a tagged footprint against the original grid with doors closed. A buffered wall must
+        not create an enclosure. A proximity match only makes a door eligible for distance measurement."""
+        codes = self.original_codes[floor]
+        region, _ = ndimage.label(np.isin(codes, PASSABLE) & (codes != DOOR),
+                                  ndimage.generate_binary_structure(2, 2 if self.allow_diagonal else 1))
+        sizes = np.bincount(region.ravel())
+        stair_sizes = np.bincount(stairs.ravel())
+        stair_regions = set(np.unique(region[stairs > 0]))
+        enclosed = {}
+        ambiguous = set()
+        for access, pts in enclosures:
+            rows, cols = np.unique(pts, axis=0).T
+            labels, counts = np.unique(stairs[rows, cols], return_counts=True)
+            touched = labels[labels > 0]
+            if len(touched) > 1:
+                # Several flights in one tagged footprint need a model review.
+                ambiguous.update(touched)
+                continue
+            if len(touched) != 1 or touched[0] not in eligible:
+                continue
+            stair = int(touched[0])
+            parts, coverage = np.unique(region[rows, cols], return_counts=True)
+            inside = parts[parts > 0]
+            if len(inside) != 1 or counts[-1] != stair_sizes[stair] or coverage[-1] != sizes[inside[0]]:
+                continue
+            # A footprint that also contains door cells away from this region is ambiguous.
+            door_mask = codes[rows, cols] == DOOR
+            if door_mask.any():
+                boundary = ndimage.binary_dilation(region == inside[0])
+                if not boundary[rows[door_mask], cols[door_mask]].all():
+                    continue
+            access['exit_id'] = stair
+            enclosed[inside[0]] = stair
+
+        if not entrances:
+            return ambiguous
+        openings, _ = ndimage.label(codes == DOOR, np.ones((3, 3), bool))
+        opening_sizes = np.bincount(openings.ravel())
+        for access, cells in entrances:
+            rows, cols = cells.T
+            door_ids = np.unique(openings[rows, cols])
+            if len(door_ids) != 1 or len(cells) != opening_sizes[door_ids[0]]:
+                continue  # a partial opening or a box containing several doors
+            sides = set()
+            for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+                r, c = rows + dr, cols + dc
+                ok = (r >= 0) & (r < self.R) & (c >= 0) & (c < self.C)
+                sides.update(region[r[ok], c[ok]].tolist())
+            sides.discard(0)
+            interior = sides.intersection(enclosed)
+            if len(sides) == 2 and len(interior) == 1 and sides.intersection(stair_regions) == interior:
+                access['exit_id'] = enclosed[interior.pop()]
+        return ambiguous
+
     def exit_groups(self, exits: List[Tuple[int, int, int]], stairs_as_exits: bool = True,
                     doors: Optional[List[Dict[str, Any]]] = None, spaces: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         """All exits of LG 4.4.1.2 as groups of cells:
@@ -386,16 +441,29 @@ class Pathfinder:
                 seen.add(node)
                 groups.append({'kind': 'outside', 'label': f"door {node}", 'nodes': np.array([self.index(node)])})
         evacuation = set(evacuation_levels(self.floors))
-        labels, count = self._stair_groups()
+        labels, _ = self._stair_groups()
+        physical = labels
+        if self.original_codes is not self.codes and not np.array_equal(self.original_codes == STAIR, labels > 0):
+            # The walking-width buffer can split one physical flight into separate passable strips.
+            physical, _ = ndimage.label(self.original_codes == STAIR, ndimage.generate_binary_structure(3, 1))
         qualifying = np.zeros(self.codes.shape, bool)  # stair cells of stairs that reach an evacuation level
-        for group, floors in self._stairs_to_evacuation(evacuation).items():
-            qualifying |= labels == group
+        eligible = self._stairs_to_evacuation(evacuation)
+        enclosures, entrances = defaultdict(list), defaultdict(list)
+        direct_stairs = set()
+        for group, floors in eligible.items():
+            footprint = labels == group
+            qualifying |= footprint
+            original = np.unique(physical[footprint]) if physical is not labels else [group]
+            identity = int(original[0]) if len(original) == 1 and floors & evacuation else 0
+            if identity:
+                direct_stairs.add(identity)
+            # A flight linked only by a short walk is eligible, but its destination is unverified.
             if stairs_as_exits:
                 for f in sorted(floors - evacuation):
                     cells = np.argwhere((labels[f] == group) & self.passable[f])
                     if len(cells):
                         nodes = (f * self.R + cells[:, 0]) * self.C + cells[:, 1]
-                        groups.append({'kind': 'stairwell', 'label': f"stair {group}", 'floor': f, 'nodes': nodes})
+                        groups.append({'kind': 'stairwell', 'label': f"stair {group}", 'floor': f, 'nodes': nodes, 'exit_id': identity})
 
         exit_space_cells = np.zeros(self.codes.shape, bool)
         for space in spaces or []:
@@ -414,6 +482,9 @@ class Pathfinder:
                 nodes = (f * self.R + pts[ok, 0]) * self.C + pts[ok, 1]
                 groups.append({'kind': 'stairwell' if has_stair else 'evacuation route', 'label': space.get('name', 'space'),
                                'floor': f, 'nodes': nodes})
+                if has_stair:
+                    groups[-1]['exit_id'] = 0
+                    enclosures[f].append((groups[-1], pts))
 
         stair_access = qualifying.copy()
         for f in evacuation:
@@ -432,6 +503,20 @@ class Pathfinder:
                 continue
             nodes = (f * self.R + cells[:, 0]) * self.C + cells[:, 1]
             groups.append({'kind': 'stairwell door', 'label': door.get('name') or 'door', 'floor': f, 'nodes': nodes})
+            if f not in evacuation:
+                groups[-1]['exit_id'] = 0
+                # Verify the full original opening even if the wall buffer removes some access cells.
+                opening = self.original_codes[f][box] == DOOR
+                if opening.any():
+                    entrances[f].append((groups[-1], np.argwhere(opening) + (box[0].start, box[1].start)))
+
+        ambiguous = {f: self._stair_access_ids(f, physical[f], spaces_on_floor, entrances[f], direct_stairs)
+                     for f, spaces_on_floor in enclosures.items()}
+        for gi, g in enumerate(groups):
+            # Positive IDs are 3D stair labels, negatives are standalone exits, zero is unresolved.
+            identity = g.setdefault('exit_id', -(gi + 1))
+            if identity in ambiguous.get(g.get('floor'), ()):
+                g['exit_id'] = 0
         return groups
 
     # ---------------------------------------------------------------- routing
@@ -464,16 +549,18 @@ class Pathfinder:
         """Per cell: distance (grid cells, own floor only) to the nearest exit's access, the predecessor towards it
         and that exit's group; with_second also the distance to the nearest other exit (up to
         SECOND_EXIT_SEARCH_LIMIT, inf beyond)."""
-        key = (tuple(tuple(g['nodes'][:3].tolist()) + (len(g['nodes']),) for g in groups), with_second)
-        if key in self._fields:
-            return self._fields[key]
+        identities = [g.get('exit_id', -(i + 1)) for i, g in enumerate(groups)]
+        key = (tuple((identity, g['nodes'].tobytes()) for identity, g in zip(identities, groups)), with_second)
+        cached = self._fields.get(key)
+        if cached is not None:
+            return cached
         group_of = np.full(self.N, -1, dtype=np.int64)
         for gi, g in enumerate(groups):
             group_of[g['nodes']] = gi
         all_nodes = np.concatenate([g['nodes'] for g in groups]) if groups else np.empty(0, np.int64)
         if len(all_nodes) == 0:
             field = (np.full(self.N, np.inf), np.full(self.N, -9999), np.full(self.N, -1), None)
-            self._fields[key] = field
+            self._fields = {key: field}
             return field
 
         dist, pred, sources = dijkstra(self.planar, directed=True, indices=all_nodes, min_only=True, return_predecessors=True)
@@ -483,22 +570,27 @@ class Pathfinder:
         if with_second:
             second = np.full(self.N, np.inf)
             limit = SECOND_EXIT_SEARCH_LIMIT / self.grid_size
-            for gi, g in enumerate(groups):
+            nearest_id = np.where(nearest_group >= 0, np.asarray(identities)[np.maximum(nearest_group, 0)], 0)
+            access_nodes = defaultdict(list)
+            for identity, g in zip(identities, groups):
+                if identity:
+                    access_nodes[identity].append(g['nodes'])
+            for i, (identity, chunks) in enumerate(access_nodes.items()):
                 if progress:
-                    progress(gi / max(len(groups), 1), f"Distances to a second exit ({gi + 1} of {len(groups)} exits)")
-                d = dijkstra(self.planar, directed=True, indices=g['nodes'], min_only=True, limit=limit)
-                other = nearest_group != gi
-                np.minimum(second, np.where(other, d, np.inf), out=second)
+                    progress(i / len(access_nodes), f"Distances to a second exit ({i + 1} of {len(access_nodes)} exits)")
+                d = dijkstra(self.planar, directed=True, indices=np.unique(np.concatenate(chunks)), min_only=True, limit=limit)
+                np.minimum(second, d, out=second, where=nearest_id != identity)
+            second[nearest_id == 0] = np.nan  # unknown identity differs from a known exit beyond the search limit
         field = (dist, pred, nearest_group, second)
-        self._fields[key] = field
+        self._fields = {key: field}
         return field
 
     def calculate_escape_routes(self, spaces: List[Dict[str, Any]], exits: List[Tuple[int, int, int]],
                                 stairs_as_exits: bool = True, with_second: bool = True,
-                                doors: Optional[List[Dict[str, Any]]] = None, progress=None) -> List[Dict[str, Any]]:
+                                doors: Optional[List[Dict[str, Any]]] = None, progress=None, *, exit_spaces=None) -> List[Dict[str, Any]]:
         """progress(fraction, message), if given, hears how far the distances and the routes per space are."""
         report = progress or (lambda fraction, message: None)
-        groups = self.exit_groups(exits, stairs_as_exits, doors, spaces)
+        groups = self.exit_groups(exits, stairs_as_exits, doors, spaces if exit_spaces is None else exit_spaces)
         report(0.0, "Distances to the nearest exit")
         field = self.exit_field(groups, with_second, lambda f, m: report(0.05 + 0.25 * f, m))
         self.last_groups, self.last_field = groups, field  # for the checks that follow (compliance.py)
@@ -510,8 +602,8 @@ class Pathfinder:
         return routes
 
     def calculate_escape_route(self, space: Dict[str, Any], exits: List[Tuple[int, int, int]], spaces: List[Dict[str, Any]] = None,
-                               stairs_as_exits: bool = True, with_second: bool = True) -> Dict[str, Any]:
-        return self.calculate_escape_routes([space], exits, stairs_as_exits, with_second)[0]
+                               stairs_as_exits: bool = True, with_second: bool = True, doors=None) -> Dict[str, Any]:
+        return self.calculate_escape_routes([space], exits, stairs_as_exits, with_second, doors, exit_spaces=spaces or [space])[0]
 
     def _route_for_space(self, space: Dict[str, Any], groups, field) -> Dict[str, Any]:
         """The route of a space is the route from its point furthest from any exit; every cell is checked."""
@@ -572,19 +664,22 @@ class Pathfinder:
         group = groups[int(nearest_group[furthest])]
 
         # Distinct exits that can be reached from the space on its floor, and the worst point for a second one.
-        result['exits_reachable'] = self._exits_in_component(int(nodes[reachable][0]), groups)
+        count, uncertain = self._exits_in_component(int(nodes[reachable][0]), groups)
+        result['exits_reachable'] = count
+        if uncertain:
+            result['exit_identity_uncertain'] = True
         if second is not None and result['exits_reachable'] >= 2:
             s = second[nodes[reachable]]
             if np.isfinite(s).all():
                 worst = int(nodes[reachable][np.argmax(s)])
-                route = self._second_route(worst, int(nearest_group[worst]), groups)
+                route, access = self._second_route(worst, int(nearest_group[worst]), groups)
                 if route:
                     straight = self.smooth_path(route)
                     result.update({'second_exit_distance': self._calculate_real_distance(straight),
-                                   'second_point': self.node(worst), 'second_path': straight})
+                                   'second_point': self.node(worst), 'second_path': straight, 'second_group': access})
                 else:
                     result['second_exit_distance'] = float(s.max() * self.grid_size)
-            else:
+            elif not np.isnan(s).any():
                 result['second_exit_beyond'] = SECOND_EXIT_SEARCH_LIMIT
 
         result.update({
@@ -598,24 +693,27 @@ class Pathfinder:
         })
         return result
 
-    def _second_route(self, start: int, nearest_group: int, groups) -> Optional[List[Tuple[int, int, int]]]:
+    def _second_route(self, start: int, nearest_group: int, groups):
         """Route on its floor from a cell to the nearest exit other than its nearest one (within the search limit)."""
+        identity = groups[nearest_group]['exit_id']
+        if not identity:
+            return None, None
         limit = SECOND_EXIT_SEARCH_LIMIT / self.grid_size
         dist, pred = dijkstra(self.planar, directed=True, indices=start, return_predecessors=True, limit=limit)
         best = None
         for gi, g in enumerate(groups):
-            if gi == nearest_group:
+            if g['exit_id'] in (0, identity):
                 continue
             d = dist[g['nodes']]
             k = int(np.argmin(d))
             if np.isfinite(d[k]) and (best is None or d[k] < best[0]):
-                best = (d[k], int(g['nodes'][k]))
+                best = (d[k], int(g['nodes'][k]), gi)
         if best is None:
-            return None
+            return None, None
         path = [best[1]]
         while path[-1] != start and pred[path[-1]] >= 0:
             path.append(int(pred[path[-1]]))
-        return [self.node(i) for i in reversed(path)]
+        return [self.node(i) for i in reversed(path)], best[2]
 
     def _visible(self, f: int, a, b) -> bool:
         """A straight walk from cell a to cell b on floor f stays on passable cells, checked along the centre line and
@@ -676,7 +774,7 @@ class Pathfinder:
         loose_passable = np.isin(self.original_codes, PASSABLE)
         if self._loose is None:
             self._loose = self._planar_graph(loose_passable)
-        key = tuple(len(g['nodes']) for g in on_floor) + (floor,)
+        key = (floor, tuple(g['nodes'].tobytes() for g in on_floor))
         if key not in self._loose_fields:
             sources = np.concatenate([g['nodes'] for g in on_floor])
             sources = sources[loose_passable.reshape(-1)[sources]]
@@ -700,11 +798,15 @@ class Pathfinder:
             self._planar_labels = connected_components(self.planar, directed=False)[1]
         return self._planar_labels
 
-    def _exits_in_component(self, node_index: int, groups) -> int:
+    def _exits_in_component(self, node_index: int, groups) -> Tuple[int, bool]:
         """Exits that can be reached at all from this node on its floor."""
         labels = self._planar_components()
         component = labels[node_index]
-        return sum(1 for g in groups if (labels[g['nodes']] == component).any())
+        identities = {g['exit_id'] for g in groups if (labels[g['nodes']] == component).any()}
+        # Any reachable access establishes at least one destination, even if its stair is unknown.
+        uncertain = 0 in identities
+        identities.discard(0)
+        return max(int(uncertain), len(identities)), uncertain
 
     def _calculate_path_lengths(self, path: List[Tuple[int, int, int]]) -> Dict[str, float]:
         total_length = 0
@@ -813,7 +915,9 @@ def check_escape_route_rules(route, grid_size, require_second_exit: bool = False
         needed = kb_rules.required_exits(occupancy, cls)
     needed = max(needed, 2 if require_second_exit else 1)
     reached = route.get('exits_reachable') or 1
-    if reached < needed:
+    if route.get('exit_identity_uncertain'):
+        violations['general'].append(i18n.t(lang, 'exit_identity_uncertain', reached=reached))
+    elif reached < needed:
         violations['general'].append(i18n.t(lang, 'needs_exits', needed=needed, reached=reached, cls=cls))
 
     second = route.get('second_exit_distance')

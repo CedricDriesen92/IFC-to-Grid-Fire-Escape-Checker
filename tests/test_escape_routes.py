@@ -543,13 +543,25 @@ def test_idle_projects_leave_memory_and_come_back_with_their_results(project_dir
     g = to_codes([l_shaped_floor()])
     meta = {'grid_size': GS, 'floors': [{'elevation': 0.0, 'name': 'L0'}], 'bbox': {'min_x': 0, 'min_y': 0}}
     made = [store.create('p0', dict(meta), g)]
-    made[0].results = {'routes': [], 'stale': False}
+    saved = {'routes': [], 'stale': False, 'analysis_version': projects.ANALYSIS_VERSION}
+    made[0].results = saved
     made += [store.create(f'p{i}', dict(meta), g) for i in range(1, 4)]   # p0 is least recently used, beyond MAX_LOADED
     assert len(store.projects) <= 2 and made[0].id not in store.projects
     again = store.get(made[0].id)
-    assert again is not made[0] and again.results == {'routes': [], 'stale': False}
+    assert again is not made[0] and again.results == saved
     for p in store.projects.values():
         p.cancel_save()
+
+
+def test_old_saved_results_are_invalidated_without_losing_grid(project_dir):
+    import projects
+    data = projects.project_from_grid_file(stairwell_grid())
+    project = projects.ProjectStore().create('old', **data)
+    project.results = {'routes': [{'exits_reachable': 3}], 'stale': False}
+    project.save_now_if_pending()
+    reloaded = projects.Project.load(project.id)
+    assert reloaded.results is None
+    assert np.array_equal(reloaded.codes[1], project.codes[1])
 
 
 def test_project_lifecycle(client, project_dir):
@@ -639,6 +651,130 @@ def test_fire_exit_spaces_and_doors_follow_lg_4_4_1_2():
     labels = {g['label'] for g in groups}
     assert 'stairwell 0' not in labels and 'route 1' not in labels and 'door 0' not in labels
     assert stair_cells  # the stair itself stays an exit on floor 1 (LG 4.2.2.2)
+
+
+def stairwell_grid(two_stairs=False, tagged=True):
+    """Each upper enclosure has one doorway off the corridor and its own stair to an outside door below."""
+    grids = np.full((2, 13, 35), 2, dtype=np.uint8)
+    grids[1, 6, 7:28] = 1
+    spaces = [{'name': 'Probe', 'guid': 'probe', 'floor': 1, 'runs': [[6, 17, 17]]}]
+    doors, stairs, exits = [], [], []
+    cores = [('west', 1, 5, 3, 6, 0)]
+    if two_stairs:
+        cores.append(('east', 29, 33, 31, 28, 34))
+    for name, left, right, stair, entrance, outside in cores:
+        grids[:, 3:10, left:right + 1] = 1
+        grids[:, 4:9, stair] = 4
+        grids[1, 6, entrance] = grids[0, 6, outside] = 3
+        exits.append([6, outside, 0])
+        spaces.append({'name': name, 'guid': name, 'floor': 1, 'fire_exit': tagged,
+                       'runs': [[r, left, right] for r in range(3, 10)]})
+        doors.append({'guid': name + '-door', 'floor': 1, 'cells': [6, 6, entrance, entrance],
+                      'fire_exit': tagged, 'is_external': False, 'width': 1.8})
+        stairs.append({'guid': name + '-flight', 'name': name, 'floor': 1, 'cell': [6, stair], 'width': 1.2})
+    return {'grids': pack(grids), 'grid_size': 1.0, 'floors': [{'elevation': 0}, {'elevation': 3}],
+            'bbox': {'min_x': 0, 'min_y': 0}, 'doors': doors, 'stairs': stairs, 'ifc_spaces': spaces,
+            'exits': exits, 'settings': {'wall_buffer': 0, 'occupancy': 120}}
+
+
+def analyse_grid(client, data):
+    import json
+    response = client.post('/api/projects', data={'file': (io.BytesIO(json.dumps(data).encode()), 'stairs.json')})
+    assert response.status_code == 201, response.get_json()
+    pid = response.get_json()['project']['id']
+    response = client.post(f'/api/projects/{pid}/analyse')
+    assert response.status_code == 200, response.get_json()
+    results = response.get_json()
+    assert not any(f['code'] == 'check_error' for f in results['findings']), results['findings']
+    return results, next(r for r in results['routes'] if r['space_id'] == 'probe')
+
+
+@pytest.mark.parametrize('two_stairs', [False, True])
+@pytest.mark.parametrize('tagged', [False, True])
+def test_stairwell_routes_and_width_by_physical_exit(client, project_dir, two_stairs, tagged):
+    results, route = analyse_grid(client, stairwell_grid(two_stairs, tagged))
+    count = 2 if two_stairs else 1
+    assert route['exits_reachable'] == count and not route.get('exit_identity_uncertain')
+    assert route['distance'] == (11 if tagged else 14)
+    if two_stairs:
+        assert route['second_exit_distance'] == route['distance']
+        endpoints = {route['optimal_exit'][1], route['second_path'][-1][1]}
+        assert endpoints == ({6, 28} if tagged else {3, 31})
+    else:
+        assert route['optimal_exit'] == [6, 6 if tagged else 3, 1]
+        assert route['second_path'] is route['second_exit_distance'] is route['second_exit_beyond'] is None
+    width = next(f['params'] for f in results['findings'] if f['code'] == 'width' and f['floor'] == 1)
+    assert width['exits'] == count and width['widths'] == [1.2] * count
+    assert width['provided'] == pytest.approx(1.2 * count)
+
+
+def test_nearby_door_without_verified_enclosure_needs_review(client, project_dir):
+    data = stairwell_grid(two_stairs=True)
+    # A partial west footprint touches its stair. The source's door list can also be proximity-derived.
+    data['ifc_spaces'][1]['runs'] = [[6, 3, 5]]
+    data['ifc_spaces'][1]['doors'] = ['west-door']
+    data['ifc_spaces'][0]['runs'] = [[6, 8, 8]]
+    results, route = analyse_grid(client, data)
+    assert route['optimal_exit'] == [6, 6, 1] and route['distance'] == 2
+    assert route['exits_reachable'] == 2 and route['exit_identity_uncertain']
+    assert route['second_path'] is route['second_exit_beyond'] is None
+    assert 'Verify' in route['violations']['general'][0]
+    assert any(f['code'] == 'width_access_unknown' for f in results['findings'])
+
+
+def test_two_doors_into_one_stair_remain_one_destination(client, project_dir):
+    data = stairwell_grid()
+    grids = to_codes(data['grids'])
+    grids[1][4, 6] = 3
+    grids[1][4, 7:12] = grids[1][4:7, 11] = 1
+    data['grids'] = pack(grids)
+    data['doors'].append({**data['doors'][0], 'guid': 'second-west-door', 'cells': [4, 4, 6, 6]})
+    data['ifc_spaces'].append({'name': 'Annex', 'guid': 'annex', 'floor': 1, 'runs': [[4, 8, 8]]})
+    results, route = analyse_grid(client, data)
+    annex = next(r for r in results['routes'] if r['space_id'] == 'annex')
+    assert route['optimal_exit'] == [6, 6, 1] and annex['optimal_exit'] == [4, 6, 1]
+    for r in (route, annex):
+        assert r['exits_reachable'] == 1 and not r.get('exit_identity_uncertain')
+        assert r['second_path'] is None
+    assert any(f['code'] == 'width_access_unknown' and f['floor'] == 1 for f in results['findings'])
+
+
+def test_tagged_space_over_multiple_stair_components_needs_review(client, project_dir):
+    data = stairwell_grid()
+    grids = to_codes(data['grids'])
+    grids[0][4:9, 1] = grids[1][4:9, 1] = 4
+    data['grids'] = pack(grids)
+    _, route = analyse_grid(client, data)
+    assert route['exit_identity_uncertain'] and route['exits_reachable'] == 1
+    assert route['second_path'] is route['second_exit_beyond'] is None
+
+
+def test_legacy_route_endpoints_use_the_tagged_entrance(client):
+    data = stairwell_grid()
+    grids = to_names(to_codes(data['grids']))
+    graph = {'original_grids': grids, 'buffered_grids': grids, 'grid_size': 1.0, 'floors': data['floors'],
+             'bbox': data['bbox'], 'allow_diagonal': True, 'minimize_cost': False}
+    assert client.post('/api/create-graph', json=graph).status_code == 200
+    spaces = [{**s, 'points': [[r, c] for r, a, b in s['runs'] for c in range(a, b + 1)]}
+              for s in data['ifc_spaces']]
+    payload = {'space': spaces[0], 'spaces': spaces, 'exits': data['exits'], 'doors': data['doors'],
+               'require_second_exit': True}
+    batch = client.post('/api/calculate-escape-routes', json=payload).get_json()['escape_routes'][0]
+    single = client.post('/api/calculate-escape-route', json=payload).get_json()['escape_route']
+    for route in (batch, single):
+        assert route['exits_reachable'] == 1 and route['second_path'] is None
+        assert route['exit_kind'] == 'stairwell door' and route['distance'] == 11
+
+
+def test_exit_field_cache_distinguishes_identity_and_all_access_cells():
+    pf, _ = two_floors_with_a_stair()
+    a = {'nodes': np.array([0]), 'exit_id': 1}
+    b = {'nodes': np.array([3, 4, 5, 6]), 'exit_id': 1}
+    assert np.isinf(pf.exit_field([a, b], True)[3][0])
+    b['exit_id'] = 2
+    assert pf.exit_field([a, b], True)[3][0] == 3
+    b['nodes'][-1] = 1
+    assert pf.exit_field([a, b], True)[3][0] == 1
 
 
 def test_occupancy_type_follows_rule_gen_d17():

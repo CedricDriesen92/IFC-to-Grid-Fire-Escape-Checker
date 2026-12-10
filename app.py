@@ -285,7 +285,7 @@ def api_calculate_escape_routes():
         needed = max(required_exits(occupancy), 2 if require_second_exit else 1)
         results = pathfinder.calculate_escape_routes(data['spaces'], data['exits'],
                                                      stairs_as_exits=bool(data.get('stairs_as_exits', True)),
-                                                     with_second=needed >= 2)
+                                                     with_second=needed >= 2, doors=data.get('doors'))
         for result in results:
             result['violations'] = check_escape_route_rules(result, pathfinder.grid_size, require_second_exit, occupancy)
         return jsonify({'escape_routes': results, 'required_exits': needed, 'not_checked': NOT_CHECKED})
@@ -312,7 +312,8 @@ def api_calculate_escape_route():
         occupancy = float(occupancy) if occupancy not in (None, '') else None
         require_second_exit = bool(data.get('require_second_exit', False))
         needed = max(required_exits(occupancy), 2 if require_second_exit else 1)
-        result = pathfinder.calculate_escape_route(space, exits, spaces, bool(data.get('stairs_as_exits', True)), needed >= 2)
+        result = pathfinder.calculate_escape_route(space, exits, spaces, bool(data.get('stairs_as_exits', True)),
+                                                  needed >= 2, doors=data.get('doors'))
         violations = check_escape_route_rules(result, pathfinder.grid_size, require_second_exit, occupancy)
         result['violations'] = violations
         

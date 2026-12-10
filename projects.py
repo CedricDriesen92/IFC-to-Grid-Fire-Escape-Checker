@@ -20,6 +20,7 @@ from grid_management import GridManager, buffer_floor
 from pathfinding import Pathfinder, check_escape_route_rules, detect_exits_with_note, evacuation_levels
 
 PROJECT_DIR = os.path.join('uploads', 'projects')
+ANALYSIS_VERSION = 2  # physical stairwell identities for exit counts, second routes and widths
 UNDO_LIMIT = 200
 SAVE_DELAY = 2.0  # seconds after the last change
 # Projects kept in memory: a large model's walking graph and results take gigabytes, so projects not used for
@@ -392,6 +393,7 @@ class Project:
                 'not_checked': i18n.not_checked(lang, cls),
                 'language': lang,
                 'seconds': round(time.time() - t0, 2),
+                'analysis_version': ANALYSIS_VERSION,
                 'stale': False,
             }
             return self.results
@@ -481,7 +483,9 @@ class Project:
         if os.path.isfile(results_path):   # kept when the project was dropped from memory
             try:
                 with open(results_path, encoding='utf-8') as f:
-                    project.results = json.load(f)
+                    saved = json.load(f)
+                    if isinstance(saved, dict) and saved.get('analysis_version') == ANALYSIS_VERSION:
+                        project.results = saved
             except (OSError, ValueError):
                 project.results = None
             os.remove(results_path)

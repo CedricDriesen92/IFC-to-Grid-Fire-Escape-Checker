@@ -62,11 +62,17 @@ CDN the first time. Press ? for all shortcuts.
 - Exits (LG 4.4.1.2): doors to the outside on the evacuation level, the storey at ±0.00 (annex 1, 5.6.8). IsExternal
   decides when the IFC fills it, otherwise a clear line to the edge of the model. On other floors, stairs that reach
   the evacuation level (LG 4.2.2.2). FireExit spaces count too: a stairwell above or below the evacuation level, an
-  evacuation route on it. So do FireExit doors next to them. Balcony doors never count.
+  evacuation route on it. Nearby FireExit doors supply access points for distance measurements. On a stair floor,
+  a tagged footprint covering one whole door-closed walking region and one complete stair footprint identifies
+  the same stair. A doorway connecting that region to one other region supplies another access to it. All accesses
+  to the identified stair share one count, and a second path must lead to a different identified destination.
+  Partial or overlapping footprints, unresolved flights and ambiguous doors can require review. The displayed
+  count is then a lower bound. Separate stair destinations do not establish independent onward travel.
 - Distances (LG 4.4.1.1): measured on the person's own floor to the nearest exit. The way through the stairwell and
   in the open air does not count. Routes from the furthest cells are straightened to lines of sight, because grid
   steps overstate walked length by up to 8 %. The second exit's route runs from the point furthest from a second
-  exit and is drawn dashed.
+  exit and is drawn dashed. Its destination is distinct from the nearest exit at that starting cell. The
+  space's longest nearest-exit route can start elsewhere.
 - Route rules (4.4.1.1, the same in the three annexes): evacuation route within 30 m by day and 20 m by night,
   nearest exit within 45 / 30 m, second exit within 80 / 60 m, following each space's use (both when unknown).
   Evacuation routes are spaces named corridor, hall, landing and the like, or marked FireExit. The number of exits
@@ -77,7 +83,11 @@ CDN the first time. Press ? for all shortcuts.
   The KB gives no measuring method for either, so an excess is "check", not "fail".
 - Widths (4.4.1.1, annex 1, 5.6): at least 0.80 m, and per compartment the exits together give the required width
   in passage units of 0.60 m (1 cm per person for routes and doors, 1.25 cm down and 2 cm up stairs). Door and stair
-  widths come from the IFC where given, else from the grid.
+  widths come from the IFC where given, else from the grid. This check samples the displayed routes' endpoints.
+  For a verified stair, its sampled entrance and stair widths contribute once at the narrower measured width.
+  Unresolved endpoints or multiple sampled entrances to one stair require review. The calculation does not inventory
+  all exits or determine the capacity of parallel entrances and shared downstream passages. Existing IFC width
+  matching and grid estimates still depend on model quality and resolution.
 - Compartments (2.1): under 2500 m² (LG single-storey buildings 3500 m²), one storey, or a duplex of two storeys up
   to 2500 m², or a triplex of three up to 300 m² with automatic fire detection (a check).
 - Stairwells (4.2.2): walls EI 60 (HG EI 120) and doors EI1 30, self-closing and opening into the stairwell in MG and

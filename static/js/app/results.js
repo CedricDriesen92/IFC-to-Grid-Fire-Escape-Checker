@@ -96,7 +96,7 @@ export function renderDetail() {
     box.innerHTML = `
         <div class="font-semibold text-base">${esc(r.space_name)}</div>
         <div class="text-xs text-gray-400">${esc(floorName(r.floor))} · ${r.area ? r.area.toFixed(1) + ' m²' : ''} · ${esc(comp ? comp.name : '')}, ${comp ? comp.needed : 1} exit${comp && comp.needed > 1 ? 's' : ''} required</div>
-        ${r.distance != null ? `<div>To the ${esc(r.exit_kind || 'exit')}: <b>${r.distance.toFixed(1)} m</b>${r.second_exit_distance != null ? `, second exit <b>${r.second_exit_distance.toFixed(1)} m</b>` : ''} · ${r.exits_reachable} exit${r.exits_reachable === 1 ? '' : 's'} reachable</div>` : ''}
+        ${r.distance != null ? `<div>To the ${esc(r.exit_kind || 'exit')}: <b>${r.distance.toFixed(1)} m</b>${r.second_exit_distance != null ? `, second exit <b>${r.second_exit_distance.toFixed(1)} m</b>` : ''} · ${r.exit_identity_uncertain ? 'at least ' : ''}${r.exits_reachable} exit${r.exits_reachable === 1 ? '' : 's'} reachable</div>` : ''}
         ${list('General', v.general)}${list('Day occupancy', v.daytime)}${list('Night occupancy', v.nighttime)}
         ${!v.general.length && !v.daytime.length && !v.nighttime.length ? '<div class="text-green-400">OK</div>' : ''}
         ${bottleneck}`;

@@ -16,6 +16,11 @@ MESSAGES = {
         'nl': "Geen evacuatieweg gevonden",
         'fr': "Aucun chemin d'évacuation trouvé",
     },
+    'exit_identity_uncertain': {
+        'en': "At least {reached} reachable exit(s). Verify which stairwell each tagged access serves.",
+        'nl': "Minstens {reached} bereikbare uitgang(en). Controleer bij welk trappenhuis elke gemarkeerde toegang hoort.",
+        'fr': "Au moins {reached} sortie(s) accessible(s). Vérifiez quelle cage d’escalier dessert chaque accès marqué.",
+    },
     'needs_exits': {
         'en': "Needs {needed} exits ({cls} 2.2.1), can reach {reached}",
         'nl': "Vereist {needed} uitgangen ({cls} 2.2.1), bereikt er {reached}",

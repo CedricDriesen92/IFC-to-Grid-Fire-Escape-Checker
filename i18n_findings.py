@@ -58,6 +58,11 @@ FINDINGS = {
         'nl': "{compartment}: uitgangen {provided} m breed in eenheden van 0,60 m, {required} m nodig voor {occupancy} personen{narrow_note}",
         'fr': "{compartment} : sorties de {provided} m en unités de 0,60 m, {required} m requis pour {occupancy} personnes{narrow_note}",
     },
+    'width_access_unknown': {
+        'en': "{compartment}: verify which stairwells the measured accesses serve and how their widths combine",
+        'nl': "{compartment}: controleer tot welke trappenhuizen de gemeten toegangen leiden en hoe hun breedtes meetellen",
+        'fr': "{compartment} : vérifiez les cages d’escalier desservies par les accès mesurés et la combinaison de leurs largeurs",
+    },
     'width_no_occupancy': {
         'en': "Width per occupant not checked for {count} compartments without an occupancy",
         'nl': "Breedte volgens de bezetting niet gecontroleerd voor {count} compartimenten zonder bezetting",
